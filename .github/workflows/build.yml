@@ -2,7 +2,7 @@ name: Build Android APK
 
 on:
   push:
-    branches: [ main, arm64-compiler, remove-dxvk, rust-conversion ]
+    branches: [ main, arm64-compiler, remove-dxvk, rust-conversion, mldryxx/modded-app-identity ]
     tags: [ 'v*' ]
   pull_request:
     branches: [ main, arm64-compiler, remove-dxvk, rust-conversion ]
