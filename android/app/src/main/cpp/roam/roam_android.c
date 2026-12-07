@@ -2687,6 +2687,7 @@ static void modloader_load_state(int is_boot) {
 
     char scripts_dir[1024];
     snprintf(scripts_dir, sizeof(scripts_dir), "%s/scripts", gdir);
+    int has_third_party_asi = 0;
     DIR *dp = opendir(scripts_dir);
     if (dp) {
         struct dirent *de;
@@ -2697,11 +2698,14 @@ static void modloader_load_state(int is_boot) {
             memset(e, 0, sizeof(*e));
             snprintf(e->name, sizeof(e->name), "%s", de->d_name);
             e->builtin = modloader_is_builtin_asi(e->name);
+            if (!e->builtin) has_third_party_asi = 1;
             e->enabled_cfg = e->builtin ? 0 : 1;
             e->boot_enabled = e->enabled_cfg;
         }
         closedir(dp);
     }
+
+    if (!s_modloader_cfg_explicit && has_third_party_asi && !env) s_modloader_cfg_enabled = 1;
 
     char cfg_path[1024];
     snprintf(cfg_path, sizeof(cfg_path), "%s/scripts/modloader.cfg", gdir);
