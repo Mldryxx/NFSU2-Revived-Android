@@ -2759,13 +2759,58 @@ static int asi_mem_committed_cb(uint32_t va, uint32_t len) {
     return rh_mem_committed(va, len);
 }
 
+static int modloader_build_recomp_table(void) {
+    if (s_asi_recomp_table && s_asi_recomp_count) return 1;
+    if (!g_p_recomp_lookup) return 0;
+    const uint32_t first = 0x00401000u, last = 0x00783000u;
+    uint32_t capacity = 32768u, count = 0u;
+    AsiRecompFuncEntry *table = (AsiRecompFuncEntry *)malloc((size_t)capacity * sizeof(*table));
+    if (!table) return 0;
+    for (uint32_t va = first; va < last; va += 4u) {
+        recomp_func_t fn = g_p_recomp_lookup(va);
+        if (!fn) continue;
+        if (count == capacity) {
+            uint32_t next_capacity = capacity * 2u;
+            AsiRecompFuncEntry *next = (AsiRecompFuncEntry *)realloc(table, (size_t)next_capacity * sizeof(*table));
+            if (!next) { free(table); return 0; }
+            table = next; capacity = next_capacity;
+        }
+        table[count].va = va; table[count].pad = 0u; table[count].arm64_fn = (void *)fn; count++;
+    }
+    if (!count) { free(table); return 0; }
+    s_asi_recomp_table = table; s_asi_recomp_count = count;
+    return 1;
+}
+
+static void modloader_boot_asi(const char *game_root) {
+    if (s_asi_boot_attempted) return;
+    s_asi_boot_attempted = 1;
+    if (!roam_android_init_symbols() || !g_p_mem_base || !*g_p_mem_base || !g_p_esp ||
+        !g_p_eax || !g_p_ecx || !g_p_edx || !g_p_ebx || !g_p_ebp || !g_p_esi || !g_p_edi) return;
+    void *h = dlopen("libnfsu2_asi.so", RTLD_NOW | RTLD_GLOBAL);
+    if (!h) return;
+    int (*boot_fn)(const AsiHostBridge *) = (int (*)(const AsiHostBridge *))dlsym(h, "asi_loader_boot");
+    if (!boot_fn || !modloader_build_recomp_table()) { dlclose(h); return; }
+    AsiHostBridge bridge; memset(&bridge, 0, sizeof(bridge));
+    bridge.game_dir = (game_root && game_root[0]) ? game_root : modloader_game_dir();
+    bridge.lib_base = s_lib_base; bridge.p_mem_base = (uint8_t **)g_p_mem_base;
+    bridge.p_eax = g_p_eax; bridge.p_ecx = g_p_ecx; bridge.p_edx = g_p_edx;
+    bridge.p_ebx = g_p_ebx; bridge.p_esp = g_p_esp; bridge.p_ebp = g_p_ebp;
+    bridge.p_esi = g_p_esi; bridge.p_edi = g_p_edi;
+    bridge.p_fp_top = (int32_t *)s_p_fp_top; bridge.p_st = s_p_st; bridge.p_fs_base = s_p_fs_base;
+    bridge.recomp_lookup = (asi_recomp_lookup_fn_t)g_p_recomp_lookup;
+    bridge.arm64_inline_hook = (asi_inline_hook_fn_t)arm64_inline_hook;
+    bridge.mem_committed = asi_mem_committed_cb;
+    bridge.recomp_table = s_asi_recomp_table; bridge.recomp_table_count = s_asi_recomp_count;
+    s_asi_handle = h; s_asi_loaded_count = boot_fn(&bridge);
+    s_modloader_loaded_count = s_asi_loaded_count;
+}
 static void hook_nfs_widescreen_init(const char *game_root) {
     if (s_orig_widescreen_init) {
         s_orig_widescreen_init(game_root);
     }
-    /* ASI Modloader is disabled by default in v1.0.7 (reserved for 1.1.beta) */
-    s_modloader_boot_enabled = 0;
-    s_modloader_cfg_enabled = 0;
+    modloader_load_state(1);
+    if (s_modloader_boot_enabled) modloader_boot_asi(game_root);
     return;
 }
 
