@@ -2792,13 +2792,19 @@ static int modloader_build_recomp_table(void) {
 
 static void modloader_boot_asi(const char *game_root) {
     if (s_asi_boot_attempted) return;
-    s_asi_boot_attempted = 1;
+
+    /* The widescreen init callback can run before the x86 guest registers and
+     * memory are ready. Do not latch a failed early attempt: retry from the
+     * Modloader screen hook once the game runtime has finished initializing. */
     if (!roam_android_init_symbols() || !g_p_mem_base || !*g_p_mem_base || !g_p_esp ||
-        !g_p_eax || !g_p_ecx || !g_p_edx || !g_p_ebx || !g_p_ebp || !g_p_esi || !g_p_edi) return;
+        !*g_p_esp || !g_p_eax || !g_p_ecx || !g_p_edx || !g_p_ebx ||
+        !g_p_ebp || !g_p_esi || !g_p_edi || !g_p_recomp_lookup) return;
+
     void *h = dlopen("libnfsu2_asi.so", RTLD_NOW | RTLD_GLOBAL);
     if (!h) return;
     int (*boot_fn)(const AsiHostBridge *) = (int (*)(const AsiHostBridge *))dlsym(h, "asi_loader_boot");
     if (!boot_fn || !modloader_build_recomp_table()) { dlclose(h); return; }
+    s_asi_boot_attempted = 1;
     AsiHostBridge bridge; memset(&bridge, 0, sizeof(bridge));
     bridge.game_dir = (game_root && game_root[0]) ? game_root : modloader_game_dir();
     bridge.lib_base = s_lib_base; bridge.p_mem_base = (uint8_t **)g_p_mem_base;
@@ -3045,6 +3051,9 @@ static void hook_sub_004b6510(void) {
         }
     } else if (s_adv_screen_active == 2) {
         modloader_load_state(0);
+        if (s_modloader_boot_enabled && !s_asi_boot_attempted) {
+            modloader_boot_asi(s_modloader_selected_game_dir[0] ? s_modloader_selected_game_dir : NULL);
+        }
         ids[n_ids++] = MOD_WIDGET_BASE;
         if (s_mod_ui_count == 0) {
             ids[n_ids++] = MOD_WIDGET_BASE + 1;
