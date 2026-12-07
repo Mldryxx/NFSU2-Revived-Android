@@ -3,11 +3,13 @@ android {
     namespace 'io.mininxd.nfsu2'
     compileSdk 35
     defaultConfig {
-        applicationId 'io.mininxd.nfsu2'
+        // Separate package ID so the modded build can coexist with the official app.
+        // Keep the original namespace: Java/Kotlin source packages remain unchanged.
+        applicationId 'com.mldryxx.nfsu2revived.modded'
         minSdk 28
         targetSdk 35
-        versionCode 111
-        versionName '1.1.beta1'
+        versionCode 112
+        versionName '1.1.beta1-modded1'
         ndk { abiFilters 'arm64-v8a' }
     }
     signingConfigs {
