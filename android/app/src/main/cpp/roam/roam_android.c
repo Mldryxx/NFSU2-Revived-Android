@@ -2890,12 +2890,18 @@ static void adv_refresh_widget(uint32_t self, int id) {
     uint32_t val_obj = MR32(self + 0x30u);
 
     char label_buf[64];
+    char value_buf[64];
     const char *label = "";
     const char *value = "";
     if (id == MOD_WIDGET_BASE) {
         label = "ASI Loader";
         if (s_modloader_cfg_enabled == s_modloader_boot_enabled) {
-            value = s_modloader_cfg_enabled ? "On (Beta)" : "Off";
+            if (s_modloader_cfg_enabled) {
+                snprintf(value_buf, sizeof(value_buf), "On (%d loaded)", s_modloader_loaded_count);
+                value = value_buf;
+            } else {
+                value = "Off";
+            }
         } else {
             value = s_modloader_cfg_enabled ? "On (Restart)" : "Off (Restart)";
         }
