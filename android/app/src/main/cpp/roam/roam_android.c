@@ -2952,20 +2952,27 @@ static void hook_sub_0054ee40(void) {
     uint32_t esp = g_p_esp ? *g_p_esp : 0u;
     uint32_t widget = (esp >= 0x10000u && rh_mem_committed(esp + 4u, 4)) ? MR32(esp + 4u) : 0u;
 
-    /* Insert "Advanced Options" right before "Default Settings" (vtable 0x007920a0).
-     * "Modloader" button is hidden in v1.0.7 (reserved for 1.1.beta). */
+    /* Add Advanced Options and Modloader beside the stock display settings. */
     if (this_screen && widget && rh_mem_committed(widget, 4) && MR32(widget) == 0x007920a0u) {
         s_adv_screen_active = 0;
         s_adv_widget_count = 0;
+        s_adv_btn_ptr = 0u;
         s_mod_btn_ptr = 0u;
         uint32_t sz = 0x38u;
+        uint32_t ctor_args[3] = { this_screen + 0xfcu, this_screen + 0x10cu, 1u };
         uint32_t btn = adv_guest_call(0x00575620u, 0u, 0u, 1, &sz);
         if (btn && rh_mem_committed(btn, 0x38)) {
-            uint32_t ctor_args[3] = { this_screen + 0xfcu, this_screen + 0x10cu, 1u };
             adv_guest_call(0x0051dfc0u, btn, 0u, 3, ctor_args);
-            MR32(btn) = 0x00792060u; /* PCOCustomizeSettings vtable */
+            MR32(btn) = 0x00792060u;
             s_adv_btn_ptr = btn;
             adv_guest_call_direct(s_orig_54ee40, this_screen, 0u, 1, &btn);
+        }
+        uint32_t mod_btn = adv_guest_call(0x00575620u, 0u, 0u, 1, &sz);
+        if (mod_btn && rh_mem_committed(mod_btn, 0x38)) {
+            adv_guest_call(0x0051dfc0u, mod_btn, 0u, 3, ctor_args);
+            MR32(mod_btn) = 0x00792060u;
+            s_mod_btn_ptr = mod_btn;
+            adv_guest_call_direct(s_orig_54ee40, this_screen, 0u, 1, &mod_btn);
         }
     }
 
