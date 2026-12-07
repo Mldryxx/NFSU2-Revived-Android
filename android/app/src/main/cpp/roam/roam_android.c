@@ -2662,10 +2662,14 @@ static int           s_modloader_boot_enabled = 0;
 static int           s_modloader_cfg_enabled = 0;
 static int           s_modloader_cfg_explicit = 0;
 static int           s_modloader_loaded_count = 0;
+/* Use the same folder selected in Revived's game-folder picker for the
+ * Modloader UI/config scanner and the ASI loader bridge. */
+static char          s_modloader_selected_game_dir[1024] = {0};
 static ModUiEntry    s_mod_ui_entries[MOD_MAX_UI_ITEMS];
 static int           s_mod_ui_count = 0;
 
 static const char *modloader_game_dir(void) {
+    if (s_modloader_selected_game_dir[0]) return s_modloader_selected_game_dir;
     const char *d = getenv("NFSU2_DATA_DIR");
     return (d && d[0]) ? d : "/storage/emulated/0/nfsu2";
 }
@@ -2812,6 +2816,9 @@ static void modloader_boot_asi(const char *game_root) {
 static void hook_nfs_widescreen_init(const char *game_root) {
     if (s_orig_widescreen_init) {
         s_orig_widescreen_init(game_root);
+    }
+    if (game_root && game_root[0]) {
+        snprintf(s_modloader_selected_game_dir, sizeof(s_modloader_selected_game_dir), "%s", game_root);
     }
     modloader_load_state(1);
     if (s_modloader_boot_enabled) modloader_boot_asi(game_root);
