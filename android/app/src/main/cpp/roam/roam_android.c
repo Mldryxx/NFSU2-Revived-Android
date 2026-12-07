@@ -54,6 +54,15 @@ typedef uint8_t (*guest_mem_accessible_fn)(const void *self, uint32_t va, size_t
 static guest_mem_accessible_fn s_fn_guest_accessible = NULL;
 static void **s_pp_guest_memory = NULL;
 static uintptr_t s_lib_base = 0;
+static uint32_t *s_p_fp_top = NULL;
+static double *s_p_st = NULL;
+static uint32_t *s_p_fs_base = NULL;
+static void *s_asi_handle = NULL;
+static int s_asi_boot_attempted = 0;
+static int s_asi_loaded_count = 0;
+typedef struct { uint32_t va; uint32_t pad; void *arm64_fn; } AsiRecompFuncEntry;
+static AsiRecompFuncEntry *s_asi_recomp_table = NULL;
+static uint32_t s_asi_recomp_count = 0;
 static uint32_t s_display_w = 0, s_display_h = 0;
 
 static int s_probe_pipe[2] = { -1, -1 };
@@ -248,6 +257,9 @@ int roam_android_init_symbols(void) {
         g_p_ebx = (uint32_t *)dlsym(h, "g_ebx");
         g_p_esi = (uint32_t *)dlsym(h, "g_esi");
         g_p_edi = (uint32_t *)dlsym(h, "g_edi");
+        s_p_fp_top = (uint32_t *)dlsym(h, "g_fp_top");
+        s_p_st = (double *)dlsym(h, "g_st");
+        s_p_fs_base = (uint32_t *)dlsym(h, "g_fs_base");
         g_p_guest_is_readable = (int (*)(uint32_t, uint32_t))dlsym(h, "guest_is_readable");
         s_fn_guest_accessible = (guest_mem_accessible_fn)dlsym(h, "_ZNK11GuestMemory10accessibleEjmb");
         if (!s_lib_base && g_p_recomp_lookup) {
