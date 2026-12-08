@@ -15,6 +15,7 @@
 #include <dirent.h>
 #include <fcntl.h>
 #include <pthread.h>
+#include <sched.h>
 #include <sys/stat.h>
 #include <sys/mman.h>
 #include <sys/time.h>
@@ -244,6 +245,69 @@ static CrtFileSlot   s_crt_files[MAX_CRT_FILES];
 static uint32_t      s_tls_values[MAX_TLS_SLOTS];
 static uint8_t       s_tls_used[MAX_TLS_SLOTS];
 static uint32_t      s_last_error = 0;
+
+/* Host-side synchronization objects keyed by 32-bit guest addresses.
+ * Never place pthread objects in guest memory: the guest is x86 while the
+ * Android host may be ARM64. */
+#define ASI_SYNC_MAX 128
+typedef struct {
+    uint32_t guest_va;
+    int kind; /* 1=CRITICAL_SECTION, 2=CONDITION_VARIABLE, 3=SRWLOCK */
+    int in_use;
+    pthread_mutex_t mutex;
+    pthread_cond_t cond;
+    pthread_rwlock_t rwlock;
+} AsiSyncObject;
+static AsiSyncObject s_sync[ASI_SYNC_MAX];
+static pthread_mutex_t s_sync_map_mu = PTHREAD_MUTEX_INITIALIZER;
+
+static AsiSyncObject *sync_object(uint32_t guest_va, int kind, int create) {
+    if (!guest_va) return NULL;
+    pthread_mutex_lock(&s_sync_map_mu);
+    AsiSyncObject *free_slot = NULL;
+    for (int i = 0; i < ASI_SYNC_MAX; i++) {
+        if (s_sync[i].in_use && s_sync[i].guest_va == guest_va && s_sync[i].kind == kind) {
+            pthread_mutex_unlock(&s_sync_map_mu);
+            return &s_sync[i];
+        }
+        if (!s_sync[i].in_use && !free_slot) free_slot = &s_sync[i];
+    }
+    if (!create || !free_slot) {
+        pthread_mutex_unlock(&s_sync_map_mu);
+        return NULL;
+    }
+    memset(free_slot, 0, sizeof(*free_slot));
+    free_slot->guest_va = guest_va;
+    free_slot->kind = kind;
+    free_slot->in_use = 1;
+    if (kind == 1) {
+        pthread_mutexattr_t attr;
+        pthread_mutexattr_init(&attr);
+        pthread_mutexattr_settype(&attr, PTHREAD_MUTEX_RECURSIVE);
+        pthread_mutex_init(&free_slot->mutex, &attr);
+        pthread_mutexattr_destroy(&attr);
+    } else if (kind == 2) {
+        pthread_cond_init(&free_slot->cond, NULL);
+    } else if (kind == 3) {
+        pthread_rwlock_init(&free_slot->rwlock, NULL);
+    }
+    pthread_mutex_unlock(&s_sync_map_mu);
+    return free_slot;
+}
+
+static void sync_delete(uint32_t guest_va, int kind) {
+    pthread_mutex_lock(&s_sync_map_mu);
+    for (int i = 0; i < ASI_SYNC_MAX; i++) {
+        AsiSyncObject *o = &s_sync[i];
+        if (!o->in_use || o->guest_va != guest_va || o->kind != kind) continue;
+        if (kind == 1) pthread_mutex_destroy(&o->mutex);
+        else if (kind == 2) pthread_cond_destroy(&o->cond);
+        else if (kind == 3) pthread_rwlock_destroy(&o->rwlock);
+        memset(o, 0, sizeof(*o));
+        break;
+    }
+    pthread_mutex_unlock(&s_sync_map_mu);
+}
 static uint32_t      s_crt_errno_va = 0;
 static uint32_t      s_crt_iob_va = 0;
 static uint32_t      s_cmdline_a_va = 0;
@@ -480,7 +544,7 @@ static int api_is_known(const char *dll, const char *name) {
         "FindFirstFileExW", "FindNextFileW",
         "GetProcessHeap", "HeapAlloc", "HeapReAlloc", "HeapFree", "HeapSize", "LocalAlloc", "LocalFree",
         "InitializeCriticalSection", "InitializeCriticalSectionEx", "InitializeCriticalSectionAndSpinCount",
-        "EnterCriticalSection", "LeaveCriticalSection", "DeleteCriticalSection",
+        "EnterCriticalSection", "LeaveCriticalSection", "DeleteCriticalSection",\n        "InitializeConditionVariable", "SleepConditionVariableCS", "SleepConditionVariableSRW",\n        "WakeConditionVariable", "WakeAllConditionVariable",\n        "InitializeSRWLock", "AcquireSRWLockExclusive", "AcquireSRWLockShared",\n        "ReleaseSRWLockExclusive", "ReleaseSRWLockShared",\n        "TryAcquireSRWLockExclusive", "TryAcquireSRWLockShared", "SwitchToThread",
         "InitializeSListHead", "InterlockedFlushSList",
         "TlsAlloc", "TlsGetValue", "TlsSetValue", "TlsFree",
         "FlsAlloc", "FlsGetValue", "FlsSetValue", "FlsFree",
@@ -493,7 +557,7 @@ static int api_is_known(const char *dll, const char *name) {
         "GetEnvironmentStringsW", "FreeEnvironmentStringsW", "GetOEMCP", "GetACP", "GetCPInfo", "IsValidCodePage",
         "MultiByteToWideChar", "WideCharToMultiByte", "LCMapStringW", "LCMapStringEx", "GetStringTypeW",
         "CompareStringW", "GetLocaleInfoW", "IsValidLocale", "GetUserDefaultLCID", "EnumSystemLocalesW",
-        "GetStdHandle", "SetStdHandle", "GetFileType", "GetConsoleOutputCP", "GetConsoleMode",
+        "GetStdHandle", "SetStdHandle", "GetFileType", "GetConsoleOutputCP", "GetConsoleCP", "GetConsoleMode", "AreFileApisANSI",
         "WriteConsoleA", "WriteConsoleW", "ReadConsoleW", "OutputDebugStringA",
         "CreateEventA", "CreateEventW", "CreateMutexA", "CreateSemaphoreA",
         "WaitForSingleObject", "WaitForSingleObjectEx", "ReleaseMutex",
@@ -1120,12 +1184,89 @@ uint32_t asi_win32_dispatch(uint32_t thunk_va, AsiCallRegs *r) {
         if (p) { g_wr32(p, 0); g_wr32(p + 4, 0); }
         RET_STD(1, head);
     }
-    if (strcmp(fn, "InitializeCriticalSection") == 0) { RET_STD(1, 0); }
-    if (strcmp(fn, "InitializeCriticalSectionAndSpinCount") == 0) { RET_STD(2, 1); }
-    if (strcmp(fn, "InitializeCriticalSectionEx") == 0) { RET_STD(3, 1); }
-    if (strcmp(fn, "EnterCriticalSection") == 0 ||
-        strcmp(fn, "LeaveCriticalSection") == 0 ||
-        strcmp(fn, "DeleteCriticalSection") == 0) { RET_STD(1, 0); }
+    if (strcmp(fn, "InitializeCriticalSection") == 0 ||
+        strcmp(fn, "InitializeCriticalSectionAndSpinCount") == 0 ||
+        strcmp(fn, "InitializeCriticalSectionEx") == 0) {
+        uint32_t cs_va = g_arg(r, 0);
+        AsiSyncObject *o = sync_object(cs_va, 1, 1);
+        if (o) { g_wr32(cs_va, 0); RET_STD(strcmp(fn, "InitializeCriticalSection") == 0 ? 1 : (strcmp(fn, "InitializeCriticalSectionEx") == 0 ? 3 : 2), 1); }
+        RET_STD(strcmp(fn, "InitializeCriticalSection") == 0 ? 1 : (strcmp(fn, "InitializeCriticalSectionEx") == 0 ? 3 : 2), 0);
+    }
+    if (strcmp(fn, "EnterCriticalSection") == 0) {
+        AsiSyncObject *o = sync_object(g_arg(r, 0), 1, 1);
+        if (o) pthread_mutex_lock(&o->mutex);
+        RET_STD(1, 0);
+    }
+    if (strcmp(fn, "LeaveCriticalSection") == 0) {
+        AsiSyncObject *o = sync_object(g_arg(r, 0), 1, 0);
+        if (o) pthread_mutex_unlock(&o->mutex);
+        RET_STD(1, 0);
+    }
+    if (strcmp(fn, "DeleteCriticalSection") == 0) {
+        sync_delete(g_arg(r, 0), 1);
+        RET_STD(1, 0);
+    }
+    if (strcmp(fn, "InitializeConditionVariable") == 0) {
+        uint32_t cv = g_arg(r, 0);
+        if (sync_object(cv, 2, 1)) { g_wr32(cv, 0); RET_STD(1, 0); }
+        RET_STD(1, 0);
+    }
+    if (strcmp(fn, "WakeConditionVariable") == 0 || strcmp(fn, "WakeAllConditionVariable") == 0) {
+        AsiSyncObject *o = sync_object(g_arg(r, 0), 2, 1);
+        if (o) {
+            if (strcmp(fn, "WakeAllConditionVariable") == 0) pthread_cond_broadcast(&o->cond);
+            else pthread_cond_signal(&o->cond);
+        }
+        RET_STD(1, 0);
+    }
+    if (strcmp(fn, "SleepConditionVariableCS") == 0) {
+        uint32_t cv_va = g_arg(r, 0), cs_va = g_arg(r, 1), timeout = g_arg(r, 2);
+        AsiSyncObject *cv = sync_object(cv_va, 2, 1);
+        AsiSyncObject *cs = sync_object(cs_va, 1, 1);
+        if (!cv || !cs) { s_last_error = 8u; RET_STD(3, 0); }
+        int rc;
+        if (timeout == 0xFFFFFFFFu) {
+            rc = pthread_cond_wait(&cv->cond, &cs->mutex);
+        } else {
+            struct timespec ts;
+            clock_gettime(CLOCK_REALTIME, &ts);
+            ts.tv_sec += timeout / 1000u;
+            ts.tv_nsec += (long)(timeout % 1000u) * 1000000L;
+            if (ts.tv_nsec >= 1000000000L) { ts.tv_sec++; ts.tv_nsec -= 1000000000L; }
+            rc = pthread_cond_timedwait(&cv->cond, &cs->mutex, &ts);
+        }
+        if (rc == ETIMEDOUT) s_last_error = 1460u;
+        RET_STD(3, rc == 0);
+    }
+    if (strcmp(fn, "SleepConditionVariableSRW") == 0) {
+        /* SRW condition waits need a Windows-compatible atomic release/reacquire
+         * protocol; do not report a false wake or silently continue. */
+        s_last_error = 50u; /* ERROR_NOT_SUPPORTED */
+        RET_STD(4, 0);
+    }
+    if (strcmp(fn, "InitializeSRWLock") == 0) {
+        sync_object(g_arg(r, 0), 3, 1);
+        RET_STD(1, 0);
+    }
+    if (strcmp(fn, "AcquireSRWLockExclusive") == 0 || strcmp(fn, "AcquireSRWLockShared") == 0) {
+        AsiSyncObject *o = sync_object(g_arg(r, 0), 3, 1);
+        if (o) {
+            if (strcmp(fn, "AcquireSRWLockExclusive") == 0) pthread_rwlock_wrlock(&o->rwlock);
+            else pthread_rwlock_rdlock(&o->rwlock);
+        }
+        RET_STD(1, 0);
+    }
+    if (strcmp(fn, "ReleaseSRWLockExclusive") == 0 || strcmp(fn, "ReleaseSRWLockShared") == 0) {
+        AsiSyncObject *o = sync_object(g_arg(r, 0), 3, 0);
+        if (o) pthread_rwlock_unlock(&o->rwlock);
+        RET_STD(1, 0);
+    }
+    if (strcmp(fn, "TryAcquireSRWLockExclusive") == 0 || strcmp(fn, "TryAcquireSRWLockShared") == 0) {
+        AsiSyncObject *o = sync_object(g_arg(r, 0), 3, 1);
+        int ok = o && (strcmp(fn, "TryAcquireSRWLockExclusive") == 0 ?
+                       pthread_rwlock_trywrlock(&o->rwlock) : pthread_rwlock_tryrdlock(&o->rwlock)) == 0;
+        RET_STD(1, ok);
+    }
     if (strcmp(fn, "TlsAlloc") == 0) {
         for (uint32_t i = 0; i < MAX_TLS_SLOTS; i++) {
             if (!s_tls_used[i]) { s_tls_used[i] = 1; s_tls_values[i] = 0; RET_STD(0, i); }
@@ -1289,6 +1430,9 @@ uint32_t asi_win32_dispatch(uint32_t thunk_va, AsiCallRegs *r) {
     }
     if (strcmp(fn, "GetStdHandle") == 0) { RET_STD(1, g_arg(r, 0)); }
     if (strcmp(fn, "SetStdHandle") == 0) { RET_STD(2, 1); }
+    if (strcmp(fn, "AreFileApisANSI") == 0) { RET_STD(0, 1); }
+    if (strcmp(fn, "GetConsoleCP") == 0 || strcmp(fn, "GetConsoleOutputCP") == 0 ||
+        strcmp(fn, "GetOEMCP") == 0 || strcmp(fn, "GetACP") == 0) { RET_STD(0, 1252u); }
     if (strcmp(fn, "GetFileType") == 0)  { RET_STD(1, 2u); /* FILE_TYPE_CHAR */ }
     if (strcmp(fn, "GetConsoleMode") == 0) {
         uint32_t out = g_arg(r, 1);
@@ -1320,6 +1464,7 @@ uint32_t asi_win32_dispatch(uint32_t thunk_va, AsiCallRegs *r) {
     }
     if (strcmp(fn, "ReleaseMutex") == 0 || strcmp(fn, "SetEvent") == 0 || strcmp(fn, "ResetEvent") == 0) { RET_STD(1, 1); }
     if (strcmp(fn, "ReleaseSemaphore") == 0) { RET_STD(3, 1); }
+    if (strcmp(fn, "SwitchToThread") == 0) { RET_STD(0, sched_yield() == 0 ? 1 : 0); }
     if (strcmp(fn, "CreateThread") == 0) {
         uint32_t start_va = g_arg(r, 2), param_va = g_arg(r, 3), tid_va = g_arg(r, 5);
         asi_log_info("CreateThread(start=0x%08X, param=0x%08X) from 0x%08X", start_va, param_va, ret_va);
@@ -1333,6 +1478,13 @@ uint32_t asi_win32_dispatch(uint32_t thunk_va, AsiCallRegs *r) {
     if (strcmp(fn, "IsProcessorFeaturePresent") == 0) { RET_STD(1, 1); }
     if (strcmp(fn, "SetUnhandledExceptionFilter") == 0) { RET_STD(1, 0); }
     if (strcmp(fn, "UnhandledExceptionFilter") == 0) { RET_STD(1, 1); }
+    if (strcmp(fn, "RaiseException") == 0) {
+        uint32_t code = g_arg(r, 0), flags = g_arg(r, 1), count = g_arg(r, 2);
+        asi_log_warn("RaiseException(code=0x%08X flags=0x%08X args=%u) reached HLE; guest SEH dispatch is not yet bridged", code, flags, count);
+        /* Preserve stdcall stack integrity. This is a contained fallback, not
+         * a claim that the guest exception handler was executed. */
+        RET_STD(4, 0);
+    }
     if (strcmp(fn, "AddVectoredExceptionHandler") == 0) { RET_STD(2, 0x5001u); }
     if (strcmp(fn, "EncodePointer") == 0 || strcmp(fn, "DecodePointer") == 0) { RET_STD(1, g_arg(r, 0)); }
     if (strcmp(fn, "GetStartupInfoW") == 0) {
