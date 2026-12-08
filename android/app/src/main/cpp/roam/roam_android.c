@@ -2668,10 +2668,31 @@ static char          s_modloader_selected_game_dir[1024] = {0};
 static ModUiEntry    s_mod_ui_entries[MOD_MAX_UI_ITEMS];
 static int           s_mod_ui_count = 0;
 
+static int modloader_has_scripts_dir(const char *root) {
+    if (!root || !root[0]) return 0;
+    char path[1200];
+    snprintf(path, sizeof(path), "%s/scripts", root);
+    DIR *dp = opendir(path);
+    if (!dp) return 0;
+    closedir(dp);
+    return 1;
+}
+
+/* The game-folder callback is not guaranteed to be the data directory.
+ * Prefer a candidate only when its scripts directory actually exists.
+ * This preserves the legacy NFSU2_DATA_DIR path when the callback supplies
+ * an executable/runtime path instead of the selected data root. */
 static const char *modloader_game_dir(void) {
-    if (s_modloader_selected_game_dir[0]) return s_modloader_selected_game_dir;
-    const char *d = getenv("NFSU2_DATA_DIR");
-    return (d && d[0]) ? d : "/storage/emulated/0/nfsu2";
+    const char *env = getenv("NFSU2_DATA_DIR");
+    if (modloader_has_scripts_dir(s_modloader_selected_game_dir))
+        return s_modloader_selected_game_dir;
+    if (modloader_has_scripts_dir(env))
+        return env;
+    if (modloader_has_scripts_dir("/storage/emulated/0/nfsu2"))
+        return "/storage/emulated/0/nfsu2";
+    if (s_modloader_selected_game_dir[0])
+        return s_modloader_selected_game_dir;
+    return (env && env[0]) ? env : "/storage/emulated/0/nfsu2";
 }
 
 static int modloader_is_builtin_asi(const char *name) {
@@ -2806,7 +2827,7 @@ static void modloader_boot_asi(const char *game_root) {
     if (!boot_fn || !modloader_build_recomp_table()) { dlclose(h); return; }
     s_asi_boot_attempted = 1;
     AsiHostBridge bridge; memset(&bridge, 0, sizeof(bridge));
-    bridge.game_dir = (game_root && game_root[0]) ? game_root : modloader_game_dir();
+    bridge.game_dir = modloader_game_dir();
     bridge.lib_base = s_lib_base; bridge.p_mem_base = (uint8_t **)g_p_mem_base;
     bridge.p_eax = g_p_eax; bridge.p_ecx = g_p_ecx; bridge.p_edx = g_p_edx;
     bridge.p_ebx = g_p_ebx; bridge.p_esp = g_p_esp; bridge.p_ebp = g_p_ebp;
