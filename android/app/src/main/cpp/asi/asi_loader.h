@@ -53,6 +53,8 @@ int asi_loader_boot(const AsiHostBridge *bridge);
 /* Query active loaded status for the in-game Modloader UI */
 int asi_loader_is_active(void);
 int asi_loader_get_loaded_summary(char *out, size_t out_sz);
+/* Returns 1=loaded, 0=attempted but failed, -1=not attempted/not found. */
+int asi_loader_get_mod_status(const char *filename);
 
 #ifdef __cplusplus
 }
