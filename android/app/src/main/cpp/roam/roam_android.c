@@ -2751,10 +2751,12 @@ static void hook_nfs_widescreen_init(const char *game_root) {
     if (s_orig_widescreen_init) {
         s_orig_widescreen_init(game_root);
     }
-    /* ASI Modloader is disabled by default in v1.0.7 (reserved for 1.1.beta) */
-    s_modloader_boot_enabled = 0;
-    s_modloader_cfg_enabled = 0;
-    return;
+
+    /* Load the persisted modloader settings only after the game runtime is initialized.
+       Do not force-disable the loader here: doing so erased the user's saved setting. */
+    (void)game_root;
+    modloader_load_state(1);
+    s_modloader_loaded_count = 0;
 }
 
 static uint32_t adv_guest_call_direct(recomp_void_func_t target, uint32_t ecx, uint32_t edx, int n, const uint32_t *args) {
