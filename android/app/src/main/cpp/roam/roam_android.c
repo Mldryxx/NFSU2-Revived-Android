@@ -2833,10 +2833,15 @@ static void adv_refresh_widget(uint32_t self, int id) {
     const char *value = "";
     if (id == MOD_WIDGET_BASE) {
         label = "ASI Loader";
-        if (s_modloader_cfg_enabled == s_modloader_boot_enabled) {
-            value = s_modloader_cfg_enabled ? "On (Beta)" : "Off";
-        } else {
+        if (s_modloader_cfg_enabled != s_modloader_boot_enabled) {
             value = s_modloader_cfg_enabled ? "On (Restart)" : "Off (Restart)";
+        } else if (s_modloader_boot_enabled) {
+            static char summary[64];
+            int loaded = asi_loader_get_loaded_summary(summary, sizeof(summary));
+            snprintf(summary, sizeof(summary), "On (%d loaded)", loaded);
+            value = summary;
+        } else {
+            value = "Off";
         }
     } else if (id > MOD_WIDGET_BASE) {
         int midx = id - (MOD_WIDGET_BASE + 1);
@@ -2847,14 +2852,17 @@ static void adv_refresh_widget(uint32_t self, int id) {
             ModUiEntry *e = &s_mod_ui_entries[midx];
             snprintf(label_buf, sizeof(label_buf), "%.26s", e->name);
             label = label_buf;
-            if (!s_modloader_boot_enabled && !e->enabled_cfg && e->builtin) {
-                value = "Built-in (Off)";
-            } else if (e->enabled_cfg == e->boot_enabled && s_modloader_boot_enabled) {
-                value = e->enabled_cfg ? "Active" : "Off";
-            } else if (e->enabled_cfg != e->boot_enabled) {
+            if (!e->enabled_cfg) {
+                value = e->builtin ? "Built-in (Off)" : "Off";
+            } else if (e->enabled_cfg != e->boot_enabled || s_modloader_cfg_enabled != s_modloader_boot_enabled) {
                 value = e->enabled_cfg ? "On (Restart)" : "Off (Restart)";
+            } else if (!s_modloader_boot_enabled) {
+                value = "On (Restart)";
             } else {
-                value = e->enabled_cfg ? "On" : "Off";
+                int runtime_status = asi_loader_get_mod_status(e->name);
+                if (runtime_status == 1) value = "LOADED";
+                else if (runtime_status == 0) value = "FAILED";
+                else value = "NOT LOADED";
             }
         } else {
             return;
