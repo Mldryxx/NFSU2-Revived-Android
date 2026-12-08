@@ -1356,7 +1356,7 @@ uint32_t asi_win32_dispatch(uint32_t thunk_va, AsiCallRegs *r) {
         strcmp(fn, "SleepConditionVariableSRW") == 0) {
         /* Fail promptly rather than deadlock the emulated game thread. */
         s_last_error = 1460u; /* ERROR_TIMEOUT */
-        RET_STD(fn[25] == 'C' ? 3 : 4, 0);
+        RET_STD(strcmp(fn, "SleepConditionVariableCS") == 0 ? 3 : 4, 0);
     }
     if (strcmp(fn, "InitializeSRWLock") == 0) {
         uint32_t p = g_arg(r, 0);
@@ -1373,7 +1373,7 @@ uint32_t asi_win32_dispatch(uint32_t thunk_va, AsiCallRegs *r) {
     if (strcmp(fn, "GetFileAttributesExA") == 0 ||
         strcmp(fn, "GetFileAttributesExW") == 0) {
         char win_p[512] = {0}, host_p[1024], resolved[1024];
-        if (fn[18] == 'W') utf16_to_ascii(g_arg(r, 0), win_p, sizeof(win_p));
+        if (strcmp(fn, "GetFileAttributesExW") == 0) utf16_to_ascii(g_arg(r, 0), win_p, sizeof(win_p));
         else snprintf(win_p, sizeof(win_p), "%s",
                       g_cstr(g_arg(r, 0)) ? g_cstr(g_arg(r, 0)) : "");
         map_win_path(win_p, host_p, sizeof(host_p));
