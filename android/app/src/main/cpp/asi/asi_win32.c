@@ -571,7 +571,7 @@ static int api_is_known(const char *dll, const char *name) {
         "WaitForSingleObject", "WaitForSingleObjectEx", "ReleaseMutex",
         "ReleaseSemaphore", "SetEvent", "ResetEvent", "CreateThread", "ExitThread", "ExitProcess", "TerminateProcess",
         "IsDebuggerPresent", "IsProcessorFeaturePresent", "SetUnhandledExceptionFilter",
-        "UnhandledExceptionFilter", "AddVectoredExceptionHandler", "RtlUnwind", "RaiseException",
+        "UnhandledExceptionFilter", "AddVectoredExceptionHandler", "RtlUnwind",
         "EncodePointer", "DecodePointer", "FormatMessageA", "GetStartupInfoW", "GetVersionExA",
         /* USER32 */
         "GetAsyncKeyState", "MessageBoxA", "MessageBoxW", "GetDesktopWindow", "GetClientRect",
@@ -1518,13 +1518,6 @@ uint32_t asi_win32_dispatch(uint32_t thunk_va, AsiCallRegs *r) {
     if (strcmp(fn, "IsProcessorFeaturePresent") == 0) { RET_STD(1, 1); }
     if (strcmp(fn, "SetUnhandledExceptionFilter") == 0) { RET_STD(1, 0); }
     if (strcmp(fn, "UnhandledExceptionFilter") == 0) { RET_STD(1, 1); }
-    if (strcmp(fn, "RaiseException") == 0) {
-        uint32_t code = g_arg(r, 0), flags = g_arg(r, 1), count = g_arg(r, 2);
-        asi_log_warn("RaiseException(code=0x%08X flags=0x%08X args=%u) reached HLE; guest SEH dispatch is not yet bridged", code, flags, count);
-        /* Preserve stdcall stack integrity. This is a contained fallback, not
-         * a claim that the guest exception handler was executed. */
-        RET_STD(4, 0);
-    }
     if (strcmp(fn, "AddVectoredExceptionHandler") == 0) { RET_STD(2, 0x5001u); }
     if (strcmp(fn, "EncodePointer") == 0 || strcmp(fn, "DecodePointer") == 0) { RET_STD(1, g_arg(r, 0)); }
     if (strcmp(fn, "GetStartupInfoW") == 0) {
