@@ -48,7 +48,22 @@ uint32_t  *g_p_ebp = NULL;
 uint32_t  *g_p_ebx = NULL;
 uint32_t  *g_p_esi = NULL;
 uint32_t  *g_p_edi = NULL;
+int32_t   *g_p_fp_top = NULL;
+double    *g_p_st = NULL;
+uint32_t  *g_p_fs_base = NULL;
 recomp_func_t (*g_p_recomp_lookup)(uint32_t va) = NULL;
+
+/* ASI loader receives a sorted VA -> native ARM64 function table. */
+typedef struct {
+    uint32_t va;
+    uint32_t pad;
+    void *arm64_fn;
+} RoamAsiRecompEntry;
+#define ROAM_ASI_MAX_RECOMP_FUNCS 30000u
+static RoamAsiRecompEntry s_asi_recomp_table[ROAM_ASI_MAX_RECOMP_FUNCS];
+static uint32_t s_asi_recomp_table_count = 0;
+static int s_asi_recomp_table_ready = 0;
+static int s_asi_boot_attempted = 0;
 int (*g_p_guest_is_readable)(uint32_t va, uint32_t bytes) = NULL;
 typedef uint8_t (*guest_mem_accessible_fn)(const void *self, uint32_t va, size_t bytes, uint8_t writable);
 static guest_mem_accessible_fn s_fn_guest_accessible = NULL;
@@ -248,6 +263,9 @@ int roam_android_init_symbols(void) {
         g_p_ebx = (uint32_t *)dlsym(h, "g_ebx");
         g_p_esi = (uint32_t *)dlsym(h, "g_esi");
         g_p_edi = (uint32_t *)dlsym(h, "g_edi");
+        g_p_fp_top = (int32_t *)dlsym(h, "g_fp_top");
+        g_p_st = (double *)dlsym(h, "g_st");
+        g_p_fs_base = (uint32_t *)dlsym(h, "g_fs_base");
         g_p_guest_is_readable = (int (*)(uint32_t, uint32_t))dlsym(h, "guest_is_readable");
         s_fn_guest_accessible = (guest_mem_accessible_fn)dlsym(h, "_ZNK11GuestMemory10accessibleEjmb");
         if (!s_lib_base && g_p_recomp_lookup) {
@@ -2747,16 +2765,86 @@ static int asi_mem_committed_cb(uint32_t va, uint32_t len) {
     return rh_mem_committed(va, len);
 }
 
+static int asi_build_recomp_table(void) {
+    if (s_asi_recomp_table_ready) return (int)s_asi_recomp_table_count;
+    if (!g_p_recomp_lookup) return 0;
+
+    /* Lifted function entry VAs are 4-byte aligned. The lookup is exact, so
+       enumerate the guest .text range once and retain only real function entries. */
+    uint32_t count = 0;
+    for (uint32_t va = 0x00401000u; va < 0x00783000u; va += 4u) {
+        recomp_func_t fn = g_p_recomp_lookup(va);
+        if (!fn) continue;
+        if (count >= ROAM_ASI_MAX_RECOMP_FUNCS) {
+            __android_log_print(ANDROID_LOG_ERROR, "NFSU2-ASI",
+                "Recomp function table overflow at guest VA 0x%08X", va);
+            return 0;
+        }
+        s_asi_recomp_table[count].va = va;
+        s_asi_recomp_table[count].pad = 0;
+        s_asi_recomp_table[count].arm64_fn = (void *)fn;
+        count++;
+    }
+    s_asi_recomp_table_count = count;
+    s_asi_recomp_table_ready = (count > 0);
+    __android_log_print(ANDROID_LOG_INFO, "NFSU2-ASI",
+        "Built ASI recomp table: %u native functions", count);
+    return (int)count;
+}
+
+static void asi_boot_from_game_runtime(const char *game_root) {
+    if (s_asi_boot_attempted || !s_modloader_boot_enabled) return;
+    if (!game_root || !game_root[0] || !g_p_mem_base || !*g_p_mem_base ||
+        !g_p_recomp_lookup || !g_p_esp || !*g_p_esp) {
+        __android_log_print(ANDROID_LOG_WARN, "NFSU2-ASI",
+            "ASI boot deferred: game path, guest memory, or runtime registers are not ready");
+        return;
+    }
+    if (!asi_build_recomp_table()) {
+        __android_log_print(ANDROID_LOG_ERROR, "NFSU2-ASI",
+            "ASI boot aborted: failed to build lifted function table");
+        s_asi_boot_attempted = 1;
+        return;
+    }
+
+    AsiHostBridge bridge;
+    memset(&bridge, 0, sizeof(bridge));
+    bridge.game_dir = game_root;
+    bridge.lib_base = s_lib_base;
+    bridge.p_mem_base = (uint8_t **)(void *)g_p_mem_base;
+    bridge.p_eax = g_p_eax;
+    bridge.p_ecx = g_p_ecx;
+    bridge.p_edx = g_p_edx;
+    bridge.p_ebx = g_p_ebx;
+    bridge.p_esp = g_p_esp;
+    bridge.p_ebp = g_p_ebp;
+    bridge.p_esi = g_p_esi;
+    bridge.p_edi = g_p_edi;
+    bridge.p_fp_top = g_p_fp_top;
+    bridge.p_st = g_p_st;
+    bridge.p_fs_base = g_p_fs_base;
+    bridge.recomp_lookup = (asi_recomp_lookup_fn_t)g_p_recomp_lookup;
+    bridge.arm64_inline_hook = (asi_inline_hook_fn_t)arm64_inline_hook;
+    bridge.mem_committed = asi_mem_committed_cb;
+    bridge.recomp_table = s_asi_recomp_table;
+    bridge.recomp_table_count = s_asi_recomp_table_count;
+
+    s_asi_boot_attempted = 1;
+    int loaded = asi_loader_boot(&bridge);
+    s_modloader_loaded_count = loaded > 0 ? (uint32_t)loaded : 0u;
+    __android_log_print(loaded > 0 ? ANDROID_LOG_INFO : ANDROID_LOG_WARN,
+        "NFSU2-ASI", "ASI loader boot returned %d plugin(s)", loaded);
+}
+
 static void hook_nfs_widescreen_init(const char *game_root) {
     if (s_orig_widescreen_init) {
         s_orig_widescreen_init(game_root);
     }
 
-    /* Load the persisted modloader settings only after the game runtime is initialized.
-       Do not force-disable the loader here: doing so erased the user's saved setting. */
-    (void)game_root;
+    /* Load persisted settings, then start ASI only after the game runtime exists. */
     modloader_load_state(1);
     s_modloader_loaded_count = 0;
+    asi_boot_from_game_runtime(game_root);
 }
 
 static uint32_t adv_guest_call_direct(recomp_void_func_t target, uint32_t ecx, uint32_t edx, int n, const uint32_t *args) {
