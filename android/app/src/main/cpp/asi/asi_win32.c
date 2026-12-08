@@ -256,6 +256,8 @@ typedef struct {
     int in_use;
     pthread_mutex_t mutex;
     pthread_cond_t cond;
+    pthread_mutex_t cond_gate;
+    uint64_t wake_seq;
     pthread_rwlock_t rwlock;
 } AsiSyncObject;
 static AsiSyncObject s_sync[ASI_SYNC_MAX];
@@ -288,6 +290,7 @@ static AsiSyncObject *sync_object(uint32_t guest_va, int kind, int create) {
         pthread_mutexattr_destroy(&attr);
     } else if (kind == 2) {
         pthread_cond_init(&free_slot->cond, NULL);
+        pthread_mutex_init(&free_slot->cond_gate, NULL);
     } else if (kind == 3) {
         pthread_rwlock_init(&free_slot->rwlock, NULL);
     }
@@ -301,7 +304,7 @@ static void sync_delete(uint32_t guest_va, int kind) {
         AsiSyncObject *o = &s_sync[i];
         if (!o->in_use || o->guest_va != guest_va || o->kind != kind) continue;
         if (kind == 1) pthread_mutex_destroy(&o->mutex);
-        else if (kind == 2) pthread_cond_destroy(&o->cond);
+        else if (kind == 2) { pthread_cond_destroy(&o->cond); pthread_mutex_destroy(&o->cond_gate); }
         else if (kind == 3) pthread_rwlock_destroy(&o->rwlock);
         memset(o, 0, sizeof(*o));
         break;
@@ -544,7 +547,7 @@ static int api_is_known(const char *dll, const char *name) {
         "FindFirstFileExW", "FindNextFileW",
         "GetProcessHeap", "HeapAlloc", "HeapReAlloc", "HeapFree", "HeapSize", "LocalAlloc", "LocalFree",
         "InitializeCriticalSection", "InitializeCriticalSectionEx", "InitializeCriticalSectionAndSpinCount",
-        "EnterCriticalSection", "LeaveCriticalSection", "DeleteCriticalSection",\n        "InitializeConditionVariable", "SleepConditionVariableCS", "SleepConditionVariableSRW",\n        "WakeConditionVariable", "WakeAllConditionVariable",\n        "InitializeSRWLock", "AcquireSRWLockExclusive", "AcquireSRWLockShared",\n        "ReleaseSRWLockExclusive", "ReleaseSRWLockShared",\n        "TryAcquireSRWLockExclusive", "TryAcquireSRWLockShared", "SwitchToThread",
+        "EnterCriticalSection", "LeaveCriticalSection", "DeleteCriticalSection", "TryEnterCriticalSection",\n        "InitializeConditionVariable", "SleepConditionVariableCS", "SleepConditionVariableSRW",\n        "WakeConditionVariable", "WakeAllConditionVariable",\n        "InitializeSRWLock", "AcquireSRWLockExclusive", "AcquireSRWLockShared",\n        "ReleaseSRWLockExclusive", "ReleaseSRWLockShared",\n        "TryAcquireSRWLockExclusive", "TryAcquireSRWLockShared", "SwitchToThread",
         "InitializeSListHead", "InterlockedFlushSList",
         "TlsAlloc", "TlsGetValue", "TlsSetValue", "TlsFree",
         "FlsAlloc", "FlsGetValue", "FlsSetValue", "FlsFree",
@@ -567,7 +570,7 @@ static int api_is_known(const char *dll, const char *name) {
         "EncodePointer", "DecodePointer", "FormatMessageA", "GetStartupInfoW", "GetVersionExA",
         /* USER32 */
         "GetAsyncKeyState", "MessageBoxA", "MessageBoxW", "GetDesktopWindow", "GetClientRect",
-        "GetWindowRect", "GetWindowLongA", "SetWindowLongA", "SetWindowPos", "EnumWindows",
+        "GetWindowRect", "GetWindowLongA", "SetWindowLongA", "SetWindowPos", "EnumWindows", "GetSystemMetrics",
         "GetWindow", "GetWindowThreadProcessId", "IsWindowVisible", "FindWindowA",
         /* SHELL32 */
         "SHGetFolderPathA",
@@ -1192,6 +1195,10 @@ uint32_t asi_win32_dispatch(uint32_t thunk_va, AsiCallRegs *r) {
         if (o) { g_wr32(cs_va, 0); RET_STD(strcmp(fn, "InitializeCriticalSection") == 0 ? 1 : (strcmp(fn, "InitializeCriticalSectionEx") == 0 ? 3 : 2), 1); }
         RET_STD(strcmp(fn, "InitializeCriticalSection") == 0 ? 1 : (strcmp(fn, "InitializeCriticalSectionEx") == 0 ? 3 : 2), 0);
     }
+    if (strcmp(fn, "TryEnterCriticalSection") == 0) {
+        AsiSyncObject *o = sync_object(g_arg(r, 0), 1, 1);
+        RET_STD(1, o && pthread_mutex_trylock(&o->mutex) == 0);
+    }
     if (strcmp(fn, "EnterCriticalSection") == 0) {
         AsiSyncObject *o = sync_object(g_arg(r, 0), 1, 1);
         if (o) pthread_mutex_lock(&o->mutex);
@@ -1214,8 +1221,11 @@ uint32_t asi_win32_dispatch(uint32_t thunk_va, AsiCallRegs *r) {
     if (strcmp(fn, "WakeConditionVariable") == 0 || strcmp(fn, "WakeAllConditionVariable") == 0) {
         AsiSyncObject *o = sync_object(g_arg(r, 0), 2, 1);
         if (o) {
+            pthread_mutex_lock(&o->cond_gate);
+            o->wake_seq++;
             if (strcmp(fn, "WakeAllConditionVariable") == 0) pthread_cond_broadcast(&o->cond);
             else pthread_cond_signal(&o->cond);
+            pthread_mutex_unlock(&o->cond_gate);
         }
         RET_STD(1, 0);
     }
@@ -1224,25 +1234,50 @@ uint32_t asi_win32_dispatch(uint32_t thunk_va, AsiCallRegs *r) {
         AsiSyncObject *cv = sync_object(cv_va, 2, 1);
         AsiSyncObject *cs = sync_object(cs_va, 1, 1);
         if (!cv || !cs) { s_last_error = 8u; RET_STD(3, 0); }
-        int rc;
+        int rc = 0;
+        pthread_mutex_lock(&cv->cond_gate);
+        uint64_t seq = cv->wake_seq;
+        pthread_mutex_unlock(&cs->mutex);
         if (timeout == 0xFFFFFFFFu) {
-            rc = pthread_cond_wait(&cv->cond, &cs->mutex);
+            while (seq == cv->wake_seq && rc == 0) rc = pthread_cond_wait(&cv->cond, &cv->cond_gate);
         } else {
             struct timespec ts;
             clock_gettime(CLOCK_REALTIME, &ts);
             ts.tv_sec += timeout / 1000u;
             ts.tv_nsec += (long)(timeout % 1000u) * 1000000L;
             if (ts.tv_nsec >= 1000000000L) { ts.tv_sec++; ts.tv_nsec -= 1000000000L; }
-            rc = pthread_cond_timedwait(&cv->cond, &cs->mutex, &ts);
+            while (seq == cv->wake_seq && rc == 0) rc = pthread_cond_timedwait(&cv->cond, &cv->cond_gate, &ts);
         }
+        pthread_mutex_unlock(&cv->cond_gate);
+        pthread_mutex_lock(&cs->mutex);
         if (rc == ETIMEDOUT) s_last_error = 1460u;
         RET_STD(3, rc == 0);
     }
     if (strcmp(fn, "SleepConditionVariableSRW") == 0) {
-        /* SRW condition waits need a Windows-compatible atomic release/reacquire
-         * protocol; do not report a false wake or silently continue. */
-        s_last_error = 50u; /* ERROR_NOT_SUPPORTED */
-        RET_STD(4, 0);
+        uint32_t cv_va = g_arg(r, 0), srw_va = g_arg(r, 1);
+        uint32_t timeout = g_arg(r, 2), flags = g_arg(r, 3);
+        AsiSyncObject *cv = sync_object(cv_va, 2, 1);
+        AsiSyncObject *srw = sync_object(srw_va, 3, 1);
+        if (!cv || !srw) { s_last_error = 8u; RET_STD(4, 0); }
+        pthread_mutex_lock(&cv->cond_gate);
+        uint64_t seq = cv->wake_seq;
+        pthread_rwlock_unlock(&srw->rwlock);
+        int rc = 0;
+        if (timeout == 0xFFFFFFFFu) {
+            while (seq == cv->wake_seq && rc == 0) rc = pthread_cond_wait(&cv->cond, &cv->cond_gate);
+        } else {
+            struct timespec ts;
+            clock_gettime(CLOCK_REALTIME, &ts);
+            ts.tv_sec += timeout / 1000u;
+            ts.tv_nsec += (long)(timeout % 1000u) * 1000000L;
+            if (ts.tv_nsec >= 1000000000L) { ts.tv_sec++; ts.tv_nsec -= 1000000000L; }
+            while (seq == cv->wake_seq && rc == 0) rc = pthread_cond_timedwait(&cv->cond, &cv->cond_gate, &ts);
+        }
+        pthread_mutex_unlock(&cv->cond_gate);
+        if (flags & 1u) pthread_rwlock_rdlock(&srw->rwlock);
+        else pthread_rwlock_wrlock(&srw->rwlock);
+        if (rc == ETIMEDOUT) s_last_error = 1460u;
+        RET_STD(4, rc == 0);
     }
     if (strcmp(fn, "InitializeSRWLock") == 0) {
         sync_object(g_arg(r, 0), 3, 1);
@@ -1521,6 +1556,11 @@ uint32_t asi_win32_dispatch(uint32_t thunk_va, AsiCallRegs *r) {
     if (strcmp(fn, "EnumWindows") == 0)    { RET_STD(2, 1); }
     if (strcmp(fn, "GetWindow") == 0)      { RET_STD(2, 0); }
     if (strcmp(fn, "IsWindowVisible") == 0){ RET_STD(1, 1); }
+    if (strcmp(fn, "GetSystemMetrics") == 0) {
+        uint32_t metric = g_arg(r, 0);
+        uint32_t value = metric == 0 ? 1280u : (metric == 1 ? 720u : (metric == 16 ? 1u : 0u));
+        RET_STD(1, value);
+    }
     if (strcmp(fn, "GetWindowThreadProcessId") == 0) {
         uint32_t p = g_arg(r, 1);
         if (p) g_wr32(p, (uint32_t)getpid());
