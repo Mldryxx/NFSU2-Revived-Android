@@ -72,6 +72,9 @@ static uint32_t         s_next_mod_va = ASI_IMAGE_ARENA;
 
 static AsiLoadedModInfo s_mods[MAX_LOADED_MODS];
 static uint32_t         s_mod_count = 0;
+static char             s_attempted_names[MAX_LOADED_MODS][128];
+static int              s_attempted_status[MAX_LOADED_MODS];
+static uint32_t         s_attempted_count = 0;
 
 static PatchedFuncRec   s_patched[MAX_PATCHED_FUNCS];
 static uint32_t         s_patched_count = 0;
@@ -904,6 +907,12 @@ int asi_loader_boot(const AsiHostBridge *bridge) {
                      dinput_p, (long long)st.st_size);
     }
 
+    s_mod_count = 0;
+    s_attempted_count = 0;
+    s_patched_count = 0;
+    s_deferred_thread_count = 0;
+    s_asi_active = 0;
+
     /* Scan <game_dir>/scripts/*.asi */
     char scripts_dir[1024];
     snprintf(scripts_dir, sizeof(scripts_dir), "%s/scripts", s_bridge.game_dir);
@@ -1016,8 +1025,15 @@ int asi_loader_boot(const AsiHostBridge *bridge) {
         char full[1280];
         snprintf(full, sizeof(full), "%s/%s", scripts_dir, mod_files[i]);
         asi_log_info("Loading ASI [%u/%u]: %s", i + 1, candidate_count, mod_files[i]);
+        uint32_t attempt = s_attempted_count;
+        if (attempt < MAX_LOADED_MODS) {
+            snprintf(s_attempted_names[attempt], sizeof(s_attempted_names[attempt]), "%s", mod_files[i]);
+            s_attempted_status[attempt] = 0;
+            s_attempted_count++;
+        }
         if (load_single_asi(mod_files[i], full)) {
             loaded++;
+            if (attempt < MAX_LOADED_MODS) s_attempted_status[attempt] = 1;
         } else {
             asi_log_err("ASI mod %s failed during init (continuing with remaining mods)", mod_files[i]);
         }
@@ -1057,4 +1073,15 @@ int asi_loader_get_loaded_summary(char *out, size_t out_sz) {
     }
     snprintf(out, out_sz, "%u loaded (%u hooks)", active, s_patched_count);
     return (int)active;
+}
+
+
+int asi_loader_get_mod_status(const char *filename) {
+    if (!filename || !filename[0]) return -1;
+    for (uint32_t i = 0; i < s_attempted_count; i++) {
+        if (strcasecmp(filename, s_attempted_names[i]) == 0) {
+            return s_attempted_status[i] ? 1 : 0;
+        }
+    }
+    return -1;
 }
