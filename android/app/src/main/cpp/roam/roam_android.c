@@ -54,6 +54,15 @@ typedef uint8_t (*guest_mem_accessible_fn)(const void *self, uint32_t va, size_t
 static guest_mem_accessible_fn s_fn_guest_accessible = NULL;
 static void **s_pp_guest_memory = NULL;
 static uintptr_t s_lib_base = 0;
+static uint32_t *s_p_fp_top = NULL;
+static double *s_p_st = NULL;
+static uint32_t *s_p_fs_base = NULL;
+static void *s_asi_handle = NULL;
+static int s_asi_boot_attempted = 0;
+static int s_asi_loaded_count = 0;
+typedef struct { uint32_t va; uint32_t pad; void *arm64_fn; } AsiRecompFuncEntry;
+static AsiRecompFuncEntry *s_asi_recomp_table = NULL;
+static uint32_t s_asi_recomp_count = 0;
 static uint32_t s_display_w = 0, s_display_h = 0;
 
 static int s_probe_pipe[2] = { -1, -1 };
@@ -248,6 +257,9 @@ int roam_android_init_symbols(void) {
         g_p_ebx = (uint32_t *)dlsym(h, "g_ebx");
         g_p_esi = (uint32_t *)dlsym(h, "g_esi");
         g_p_edi = (uint32_t *)dlsym(h, "g_edi");
+        s_p_fp_top = (uint32_t *)dlsym(h, "g_fp_top");
+        s_p_st = (double *)dlsym(h, "g_st");
+        s_p_fs_base = (uint32_t *)dlsym(h, "g_fs_base");
         g_p_guest_is_readable = (int (*)(uint32_t, uint32_t))dlsym(h, "guest_is_readable");
         s_fn_guest_accessible = (guest_mem_accessible_fn)dlsym(h, "_ZNK11GuestMemory10accessibleEjmb");
         if (!s_lib_base && g_p_recomp_lookup) {
@@ -2650,12 +2662,37 @@ static int           s_modloader_boot_enabled = 0;
 static int           s_modloader_cfg_enabled = 0;
 static int           s_modloader_cfg_explicit = 0;
 static int           s_modloader_loaded_count = 0;
+/* Use the same folder selected in Revived's game-folder picker for the
+ * Modloader UI/config scanner and the ASI loader bridge. */
+static char          s_modloader_selected_game_dir[1024] = {0};
 static ModUiEntry    s_mod_ui_entries[MOD_MAX_UI_ITEMS];
 static int           s_mod_ui_count = 0;
 
+static int modloader_has_scripts_dir(const char *root) {
+    if (!root || !root[0]) return 0;
+    char path[1200];
+    snprintf(path, sizeof(path), "%s/scripts", root);
+    DIR *dp = opendir(path);
+    if (!dp) return 0;
+    closedir(dp);
+    return 1;
+}
+
+/* The game-folder callback is not guaranteed to be the data directory.
+ * Prefer a candidate only when its scripts directory actually exists.
+ * This preserves the legacy NFSU2_DATA_DIR path when the callback supplies
+ * an executable/runtime path instead of the selected data root. */
 static const char *modloader_game_dir(void) {
-    const char *d = getenv("NFSU2_DATA_DIR");
-    return (d && d[0]) ? d : "/storage/emulated/0/nfsu2";
+    const char *env = getenv("NFSU2_DATA_DIR");
+    if (modloader_has_scripts_dir(s_modloader_selected_game_dir))
+        return s_modloader_selected_game_dir;
+    if (modloader_has_scripts_dir(env))
+        return env;
+    if (modloader_has_scripts_dir("/storage/emulated/0/nfsu2"))
+        return "/storage/emulated/0/nfsu2";
+    if (s_modloader_selected_game_dir[0])
+        return s_modloader_selected_game_dir;
+    return (env && env[0]) ? env : "/storage/emulated/0/nfsu2";
 }
 
 static int modloader_is_builtin_asi(const char *name) {
@@ -2675,6 +2712,7 @@ static void modloader_load_state(int is_boot) {
 
     char scripts_dir[1024];
     snprintf(scripts_dir, sizeof(scripts_dir), "%s/scripts", gdir);
+    int has_third_party_asi = 0;
     DIR *dp = opendir(scripts_dir);
     if (dp) {
         struct dirent *de;
@@ -2685,11 +2723,14 @@ static void modloader_load_state(int is_boot) {
             memset(e, 0, sizeof(*e));
             snprintf(e->name, sizeof(e->name), "%s", de->d_name);
             e->builtin = modloader_is_builtin_asi(e->name);
+            if (!e->builtin) has_third_party_asi = 1;
             e->enabled_cfg = e->builtin ? 0 : 1;
             e->boot_enabled = e->enabled_cfg;
         }
         closedir(dp);
     }
+
+    if (!s_modloader_cfg_explicit && has_third_party_asi && !env) s_modloader_cfg_enabled = 1;
 
     char cfg_path[1024];
     snprintf(cfg_path, sizeof(cfg_path), "%s/scripts/modloader.cfg", gdir);
@@ -2747,13 +2788,67 @@ static int asi_mem_committed_cb(uint32_t va, uint32_t len) {
     return rh_mem_committed(va, len);
 }
 
+static int modloader_build_recomp_table(void) {
+    if (s_asi_recomp_table && s_asi_recomp_count) return 1;
+    if (!g_p_recomp_lookup) return 0;
+    const uint32_t first = 0x00401000u, last = 0x00783000u;
+    uint32_t capacity = 32768u, count = 0u;
+    AsiRecompFuncEntry *table = (AsiRecompFuncEntry *)malloc((size_t)capacity * sizeof(*table));
+    if (!table) return 0;
+    for (uint32_t va = first; va < last; va += 4u) {
+        recomp_func_t fn = g_p_recomp_lookup(va);
+        if (!fn) continue;
+        if (count == capacity) {
+            uint32_t next_capacity = capacity * 2u;
+            AsiRecompFuncEntry *next = (AsiRecompFuncEntry *)realloc(table, (size_t)next_capacity * sizeof(*table));
+            if (!next) { free(table); return 0; }
+            table = next; capacity = next_capacity;
+        }
+        table[count].va = va; table[count].pad = 0u; table[count].arm64_fn = (void *)fn; count++;
+    }
+    if (!count) { free(table); return 0; }
+    s_asi_recomp_table = table; s_asi_recomp_count = count;
+    return 1;
+}
+
+static void modloader_boot_asi(const char *game_root) {
+    if (s_asi_boot_attempted) return;
+
+    /* The widescreen init callback can run before the x86 guest registers and
+     * memory are ready. Do not latch a failed early attempt: retry from the
+     * Modloader screen hook once the game runtime has finished initializing. */
+    if (!roam_android_init_symbols() || !g_p_mem_base || !*g_p_mem_base || !g_p_esp ||
+        !*g_p_esp || !g_p_eax || !g_p_ecx || !g_p_edx || !g_p_ebx ||
+        !g_p_ebp || !g_p_esi || !g_p_edi || !g_p_recomp_lookup) return;
+
+    void *h = dlopen("libnfsu2_asi.so", RTLD_NOW | RTLD_GLOBAL);
+    if (!h) return;
+    int (*boot_fn)(const AsiHostBridge *) = (int (*)(const AsiHostBridge *))dlsym(h, "asi_loader_boot");
+    if (!boot_fn || !modloader_build_recomp_table()) { dlclose(h); return; }
+    s_asi_boot_attempted = 1;
+    AsiHostBridge bridge; memset(&bridge, 0, sizeof(bridge));
+    bridge.game_dir = modloader_game_dir();
+    bridge.lib_base = s_lib_base; bridge.p_mem_base = (uint8_t **)g_p_mem_base;
+    bridge.p_eax = g_p_eax; bridge.p_ecx = g_p_ecx; bridge.p_edx = g_p_edx;
+    bridge.p_ebx = g_p_ebx; bridge.p_esp = g_p_esp; bridge.p_ebp = g_p_ebp;
+    bridge.p_esi = g_p_esi; bridge.p_edi = g_p_edi;
+    bridge.p_fp_top = (int32_t *)s_p_fp_top; bridge.p_st = s_p_st; bridge.p_fs_base = s_p_fs_base;
+    bridge.recomp_lookup = (asi_recomp_lookup_fn_t)g_p_recomp_lookup;
+    bridge.arm64_inline_hook = (asi_inline_hook_fn_t)arm64_inline_hook;
+    bridge.mem_committed = asi_mem_committed_cb;
+    bridge.recomp_table = s_asi_recomp_table; bridge.recomp_table_count = s_asi_recomp_count;
+    s_asi_handle = h; s_asi_loaded_count = boot_fn(&bridge);
+    s_modloader_loaded_count = s_asi_loaded_count;
+}
 static void hook_nfs_widescreen_init(const char *game_root) {
     if (s_orig_widescreen_init) {
         s_orig_widescreen_init(game_root);
     }
-    /* ASI Modloader is disabled by default in v1.0.7 (reserved for 1.1.beta) */
-    s_modloader_boot_enabled = 0;
-    s_modloader_cfg_enabled = 0;
+    if (game_root && game_root[0]) {
+        snprintf(s_modloader_selected_game_dir, sizeof(s_modloader_selected_game_dir), "%s", game_root);
+    }
+    modloader_load_state(1);
+    if (s_modloader_boot_enabled) modloader_boot_asi(game_root);
     return;
 }
 
@@ -2829,12 +2924,18 @@ static void adv_refresh_widget(uint32_t self, int id) {
     uint32_t val_obj = MR32(self + 0x30u);
 
     char label_buf[64];
+    char value_buf[64];
     const char *label = "";
     const char *value = "";
     if (id == MOD_WIDGET_BASE) {
         label = "ASI Loader";
         if (s_modloader_cfg_enabled == s_modloader_boot_enabled) {
-            value = s_modloader_cfg_enabled ? "On (Beta)" : "Off";
+            if (s_modloader_cfg_enabled) {
+                snprintf(value_buf, sizeof(value_buf), "On (%d loaded)", s_modloader_loaded_count);
+                value = value_buf;
+            } else {
+                value = "Off";
+            }
         } else {
             value = s_modloader_cfg_enabled ? "On (Restart)" : "Off (Restart)";
         }
@@ -2891,20 +2992,27 @@ static void hook_sub_0054ee40(void) {
     uint32_t esp = g_p_esp ? *g_p_esp : 0u;
     uint32_t widget = (esp >= 0x10000u && rh_mem_committed(esp + 4u, 4)) ? MR32(esp + 4u) : 0u;
 
-    /* Insert "Advanced Options" right before "Default Settings" (vtable 0x007920a0).
-     * "Modloader" button is hidden in v1.0.7 (reserved for 1.1.beta). */
+    /* Add Advanced Options and Modloader beside the stock display settings. */
     if (this_screen && widget && rh_mem_committed(widget, 4) && MR32(widget) == 0x007920a0u) {
         s_adv_screen_active = 0;
         s_adv_widget_count = 0;
+        s_adv_btn_ptr = 0u;
         s_mod_btn_ptr = 0u;
         uint32_t sz = 0x38u;
+        uint32_t ctor_args[3] = { this_screen + 0xfcu, this_screen + 0x10cu, 1u };
         uint32_t btn = adv_guest_call(0x00575620u, 0u, 0u, 1, &sz);
         if (btn && rh_mem_committed(btn, 0x38)) {
-            uint32_t ctor_args[3] = { this_screen + 0xfcu, this_screen + 0x10cu, 1u };
             adv_guest_call(0x0051dfc0u, btn, 0u, 3, ctor_args);
-            MR32(btn) = 0x00792060u; /* PCOCustomizeSettings vtable */
+            MR32(btn) = 0x00792060u;
             s_adv_btn_ptr = btn;
             adv_guest_call_direct(s_orig_54ee40, this_screen, 0u, 1, &btn);
+        }
+        uint32_t mod_btn = adv_guest_call(0x00575620u, 0u, 0u, 1, &sz);
+        if (mod_btn && rh_mem_committed(mod_btn, 0x38)) {
+            adv_guest_call(0x0051dfc0u, mod_btn, 0u, 3, ctor_args);
+            MR32(mod_btn) = 0x00792060u;
+            s_mod_btn_ptr = mod_btn;
+            adv_guest_call_direct(s_orig_54ee40, this_screen, 0u, 1, &mod_btn);
         }
     }
 
@@ -2964,6 +3072,9 @@ static void hook_sub_004b6510(void) {
         }
     } else if (s_adv_screen_active == 2) {
         modloader_load_state(0);
+        if (s_modloader_boot_enabled && !s_asi_boot_attempted) {
+            modloader_boot_asi(s_modloader_selected_game_dir[0] ? s_modloader_selected_game_dir : NULL);
+        }
         ids[n_ids++] = MOD_WIDGET_BASE;
         if (s_mod_ui_count == 0) {
             ids[n_ids++] = MOD_WIDGET_BASE + 1;

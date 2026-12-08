@@ -500,6 +500,11 @@ static int api_is_known(const char *dll, const char *name) {
         "ReleaseSemaphore", "SetEvent", "ResetEvent", "CreateThread", "ExitThread", "ExitProcess", "TerminateProcess",
         "IsDebuggerPresent", "IsProcessorFeaturePresent", "SetUnhandledExceptionFilter",
         "UnhandledExceptionFilter", "AddVectoredExceptionHandler", "RtlUnwind", "RaiseException",
+        "InitializeConditionVariable", "WakeConditionVariable", "WakeAllConditionVariable",
+        "SleepConditionVariableCS", "SleepConditionVariableSRW",
+        "InitializeSRWLock", "AcquireSRWLockExclusive", "AcquireSRWLockShared",
+        "ReleaseSRWLockExclusive", "ReleaseSRWLockShared", "TryAcquireSRWLockExclusive",
+        "TryAcquireSRWLockShared", "GetFileAttributesExW", "GetFileAttributesExA",
         "EncodePointer", "DecodePointer", "FormatMessageA", "GetStartupInfoW", "GetVersionExA",
         /* USER32 */
         "GetAsyncKeyState", "MessageBoxA", "MessageBoxW", "GetDesktopWindow", "GetClientRect",
@@ -1329,6 +1334,60 @@ uint32_t asi_win32_dispatch(uint32_t thunk_va, AsiCallRegs *r) {
         }
         RET_STD(6, 0x4001u);
     }
+    /* Exception API: RaiseException is a guest SEH operation. Full SEH
+     * dispatch is not implemented yet; keep it visible in the log instead
+     * of returning an unresolved/null thunk address. */
+    if (strcmp(fn, "RaiseException") == 0) {
+        asi_log_warn("RaiseException(code=0x%08X, flags=0x%08X, args=%u) - guest SEH dispatch unavailable",
+                     g_arg(r, 0), g_arg(r, 1), g_arg(r, 2));
+        RET_STD(4, 0);
+    }
+    if (strcmp(fn, "InitializeConditionVariable") == 0) {
+        uint32_t p = g_arg(r, 0);
+        if (p) { g_wr32(p, 0); g_wr32(p + 4, 0); }
+        RET_STD(1, 0);
+    }
+    if (strcmp(fn, "WakeConditionVariable") == 0 ||
+        strcmp(fn, "WakeAllConditionVariable") == 0) {
+        /* No guest scheduler/condition-variable wait queue yet. */
+        RET_STD(1, 0);
+    }
+    if (strcmp(fn, "SleepConditionVariableCS") == 0 ||
+        strcmp(fn, "SleepConditionVariableSRW") == 0) {
+        /* Fail promptly rather than deadlock the emulated game thread. */
+        s_last_error = 1460u; /* ERROR_TIMEOUT */
+        RET_STD(strcmp(fn, "SleepConditionVariableCS") == 0 ? 3 : 4, 0);
+    }
+    if (strcmp(fn, "InitializeSRWLock") == 0) {
+        uint32_t p = g_arg(r, 0);
+        if (p) { g_wr32(p, 0); g_wr32(p + 4, 0); }
+        RET_STD(1, 0);
+    }
+    if (strcmp(fn, "AcquireSRWLockExclusive") == 0 ||
+        strcmp(fn, "AcquireSRWLockShared") == 0 ||
+        strcmp(fn, "ReleaseSRWLockExclusive") == 0 ||
+        strcmp(fn, "ReleaseSRWLockShared") == 0) { RET_STD(1, 0); }
+    if (strcmp(fn, "TryAcquireSRWLockExclusive") == 0 ||
+        strcmp(fn, "TryAcquireSRWLockShared") == 0) { RET_STD(1, 1); }
+
+    if (strcmp(fn, "GetFileAttributesExA") == 0 ||
+        strcmp(fn, "GetFileAttributesExW") == 0) {
+        char win_p[512] = {0}, host_p[1024], resolved[1024];
+        if (strcmp(fn, "GetFileAttributesExW") == 0) utf16_to_ascii(g_arg(r, 0), win_p, sizeof(win_p));
+        else snprintf(win_p, sizeof(win_p), "%s",
+                      g_cstr(g_arg(r, 0)) ? g_cstr(g_arg(r, 0)) : "");
+        map_win_path(win_p, host_p, sizeof(host_p));
+        resolve_case_path(host_p, resolved, sizeof(resolved));
+        struct stat st;
+        uint32_t out = g_arg(r, 2);
+        if (stat(resolved, &st) != 0 || !out) RET_STD(3, 0);
+        memset(g_ptr(out), 0, 36);
+        g_wr32(out, S_ISDIR(st.st_mode) ? 0x10u : 0x80u);
+        g_wr32(out + 4, (uint32_t)(st.st_size & 0xFFFFFFFFu));
+        g_wr32(out + 8, (uint32_t)(((uint64_t)st.st_size) >> 32));
+        RET_STD(3, 1);
+    }
+
     if (strcmp(fn, "IsDebuggerPresent") == 0) { RET_STD(0, 0); }
     if (strcmp(fn, "IsProcessorFeaturePresent") == 0) { RET_STD(1, 1); }
     if (strcmp(fn, "SetUnhandledExceptionFilter") == 0) { RET_STD(1, 0); }
