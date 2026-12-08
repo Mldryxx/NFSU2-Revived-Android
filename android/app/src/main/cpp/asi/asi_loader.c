@@ -178,6 +178,13 @@ static uint32_t host_resolve_mod_handle(const char *name) {
     if (strcasecmp(base, "ws2_32.dll") == 0   || strcasecmp(base, "ws2_32") == 0)   return 0x76600000u;
     if (strcasecmp(base, "shell32.dll") == 0  || strcasecmp(base, "shell32") == 0)  return 0x76700000u;
     if (strcasecmp(base, "ucrtbase.dll") == 0 || strcasecmp(base, "msvcrt.dll") == 0) return 0x76800000u;
+    /* Windows API-set contract DLLs are logical aliases, not physical modules.
+     * Resolve core API contracts through the kernel32 thunk table and CRT
+     * contracts through the UCRT shim. */
+    if (strncasecmp(base, "api-ms-win-core-", 16) == 0 ||
+        strncasecmp(base, "ext-ms-win-core-", 16) == 0 ||
+        strncasecmp(base, "api-ms-win-appmodel-", 20) == 0) return 0x76000000u;
+    if (strncasecmp(base, "api-ms-win-crt-", 14) == 0) return 0x76800000u;
     return 0;
 }
 
