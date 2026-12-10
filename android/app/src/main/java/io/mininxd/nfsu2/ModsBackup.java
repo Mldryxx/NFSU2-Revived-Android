@@ -170,7 +170,7 @@ final class ModsBackup {
     }
 
     private static boolean isAllowedBackupPath(String relative) {
-        String normalized = relative.replace('\\\\', '/');
+        String normalized = relative.replace('\\', '/');
         for (String root : ROOTS) {
             if (normalized.equalsIgnoreCase(root) || normalized.regionMatches(true, 0, root + "/", 0, root.length() + 1))
                 return true;
