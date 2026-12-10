@@ -96,7 +96,7 @@ final class ModsBackup {
                 byte[] buffer = new byte[32768];
                 while ((entry = in.getNextEntry()) != null) {
                     if (++entries > 100000) throw new IOException("Backup contains too many entries.");
-                    String name = entry.getName().replace('\\\\', '/');
+                    String name = entry.getName().replace('\\', '/');
                     if (name.equals(MARKER)) { in.closeEntry(); continue; }
                     if (name.isEmpty() || name.startsWith("/") || name.matches("^[A-Za-z]:.*")
                             || name.equals("..") || name.startsWith("../") || name.contains("/../"))
