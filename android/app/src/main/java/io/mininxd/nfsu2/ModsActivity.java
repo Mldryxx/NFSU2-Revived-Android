@@ -21,6 +21,11 @@ import android.graphics.drawable.GradientDrawable;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.InputStream;
+import java.io.BufferedReader;
+import java.io.InputStreamReader;
+import java.nio.charset.StandardCharsets;
+import java.util.HashSet;
+import java.util.Set;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
@@ -221,27 +226,107 @@ public final class ModsActivity extends Activity {
     private String inspect(File archive) throws Exception {
         boolean installer = false, carGeometry = false, carFolder = false, unlimiter = false;
         int entries = 0;
+        long expandedBytes = 0;
+        Set<String> scriptPaths = new HashSet<>();
+        Set<String> commands = new java.util.TreeSet<>();
+        Set<String> dataTargets = new java.util.TreeSet<>();
+        StringBuilder scriptWarnings = new StringBuilder();
+
         try (ZipFile zip = new ZipFile(archive)) {
             Enumeration<? extends ZipEntry> all = zip.entries();
             while (all.hasMoreElements()) {
                 ZipEntry e = all.nextElement();
                 if (++entries > 100000) throw new IllegalStateException("Archive contains too many entries");
-                String p = e.getName().replace('\\', '/').toLowerCase(Locale.ROOT);
-                while (p.startsWith("./")) p = p.substring(2);
-                if (p.endsWith("/installer.end") || p.endsWith("/install.end") || p.endsWith(".endlauncher")) installer = true;
-                if (p.endsWith("/geometry.bin")) carGeometry = true;
-                if (p.contains("nfsu2unlimiter") || p.endsWith("/unlimiter.asi")) unlimiter = true;
-                if (p.startsWith("cars/") || p.contains("/cars/")) carFolder = true;
+                if (e.getSize() > 0) {
+                    expandedBytes += e.getSize();
+                    if (expandedBytes > 1024L * 1024L * 1024L)
+                        throw new IllegalStateException("Expanded archive exceeds 1 GB safety limit");
+                }
+                String p = normalizeArchivePath(e.getName());
+                String lower = p.toLowerCase(Locale.ROOT);
+                if (lower.endsWith("/installer.end") || lower.equals("installer.end")
+                        || lower.endsWith("/install.end") || lower.equals("install.end")
+                        || lower.endsWith(".endlauncher")) {
+                    installer = true;
+                    scriptPaths.add(p);
+                }
+                if (lower.endsWith(".end") || lower.endsWith(".endscript") || lower.endsWith(".endlauncher"))
+                    scriptPaths.add(p);
+                if (lower.endsWith("/geometry.bin") || lower.equals("geometry.bin")) carGeometry = true;
+                if (lower.contains("nfsu2unlimiter") || lower.endsWith("/unlimiter.asi")) unlimiter = true;
+                if (lower.startsWith("cars/") || lower.contains("/cars/")) carFolder = true;
+            }
+
+            for (String script : scriptPaths) {
+                ZipEntry entry = zip.getEntry(script);
+                if (entry == null) {
+                    // ZIP entry names can retain their original slash style.
+                    Enumeration<? extends ZipEntry> retry = zip.entries();
+                    while (retry.hasMoreElements()) {
+                        ZipEntry candidate = retry.nextElement();
+                        if (normalizeArchivePath(candidate.getName()).equals(script)) { entry = candidate; break; }
+                    }
+                }
+                if (entry == null || entry.isDirectory()) continue;
+                if (entry.getSize() > 2L * 1024L * 1024L)
+                    throw new IllegalStateException("Installer script is larger than 2 MB: " + script);
+                try (BufferedReader reader = new BufferedReader(new InputStreamReader(
+                        zip.getInputStream(entry), StandardCharsets.UTF_8))) {
+                    String line;
+                    int lineNo = 0;
+                    while ((line = reader.readLine()) != null) {
+                        lineNo++;
+                        if (lineNo > 50000) throw new IllegalStateException("Installer script has too many lines: " + script);
+                        String trimmed = line.trim();
+                        if (trimmed.isEmpty() || trimmed.startsWith("//") || trimmed.startsWith("#")
+                                || trimmed.startsWith("{") || trimmed.startsWith("}")) continue;
+                        String[] parts = trimmed.split("\\s+", 2);
+                        String command = parts[0].toLowerCase(Locale.ROOT);
+                        commands.add(command);
+                        if (command.equals("append")) {
+                            scriptWarnings.append("\n- ").append(script).append(":").append(lineNo)
+                                    .append(" references another script (append); nested script validation is pending.");
+                        }
+                        if (command.contains("inparts") || command.contains("collection")
+                                || command.equals("import") || command.equals("import_all")
+                                || command.contains("texture") || command.contains("ini")
+                                || command.contains("string")) {
+                            dataTargets.add(command);
+                        }
+                        if (command.equals("version") && parts.length > 1)
+                            scriptWarnings.append("\n- Script version declaration: ").append(parts[1]);
+                    }
+                }
             }
         }
-        String type;
-        if (installer) type = "Add-On / Binary installer package detected (Installer.end or .endlauncher).";
-        else if (carGeometry || carFolder) type = "Car data package detected. It may be a replacement mod; no Add-On database installer was found.";
-        else type = "ZIP archive imported. Car package type could not be identified.";
-        if (unlimiter) type += "\nUnlimiter files detected.";
-        type += "\nEntries scanned: " + entries;
-        type += "\nStatus: imported to the library only; game files have not been modified.";
-        return type;
+
+        StringBuilder out = new StringBuilder();
+        if (installer) out.append("Add-On installer script detected.");
+        else if (carGeometry || carFolder) out.append("Car data package detected; no primary Installer.end found.");
+        else out.append("ZIP archive imported; car package type is not confirmed.");
+        if (unlimiter) out.append("\nUnlimiter files detected.");
+        out.append("\nZIP entries: ").append(entries);
+        out.append("\nInstaller scripts: ").append(scriptPaths.size());
+        if (!commands.isEmpty()) {
+            out.append("\n\nEndscript command inventory (analysis only):");
+            int shown = 0;
+            for (String command : commands) {
+                if (shown++ == 35) { out.append("\n…"); break; }
+                out.append("\n• ").append(command);
+            }
+        }
+        if (!dataTargets.isEmpty())
+            out.append("\n\nCommands touching structured game data: ").append(String.join(", ", dataTargets));
+        if (scriptWarnings.length() > 0) out.append("\n\nScript notes:").append(scriptWarnings);
+        out.append("\n\nSafety: scripts are inspected as text only. Nothing is executed and no game file is changed.");
+        out.append("\nNext requirement: a compatible Endscript runtime plus Unlimiter validation before installation.");
+        return out.toString();
+    }
+
+    private String normalizeArchivePath(String value) {
+        String p = value == null ? "" : value.replace('\\\\', '/');
+        while (p.startsWith("./")) p = p.substring(2);
+        return p;
     }
 
     private void refresh() {
