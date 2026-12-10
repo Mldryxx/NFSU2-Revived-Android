@@ -269,11 +269,11 @@ public final class ModsActivity extends Activity {
                         || p.toLowerCase(Locale.ROOT).endsWith("/install.end")
                         || p.equalsIgnoreCase("install.end"))
                 .findFirst().orElse(scriptPaths.isEmpty() ? "" : scriptPaths.iterator().next());
-        String scriptBase = rootScript.contains("/") ? rootScript.substring(0, rootScript.lastIndexOf('/')) : "";
         List<String> pendingScripts = new ArrayList<>(scriptPaths);
         Set<String> scannedScripts = new HashSet<>();
         for (int scriptIndex = 0; scriptIndex < pendingScripts.size(); scriptIndex++) {
             String script = pendingScripts.get(scriptIndex);
+            String scriptBase = script.contains("/") ? script.substring(0, script.lastIndexOf('/')) : "";
             if (!scannedScripts.add(script.toLowerCase(Locale.ROOT))) continue;
             ZipEntry entry = zip.getEntry(script);
             if (entry == null) {
@@ -295,7 +295,8 @@ public final class ModsActivity extends Activity {
                     if (lineNo > 50000) throw new IllegalStateException("Installer script has too many lines: " + script);
                     String trimmed = line.trim();
                     if (trimmed.isEmpty() || trimmed.startsWith("//") || trimmed.startsWith("#")
-                            || trimmed.startsWith("{") || trimmed.startsWith("}")) continue;
+                            || trimmed.startsWith("{") || trimmed.startsWith("}")
+                            || trimmed.equalsIgnoreCase("[VERSN2]") || trimmed.equalsIgnoreCase("[VERSN3]")) continue;
                     String[] parts = trimmed.split("\\s+", 2);
                     String command = parts[0].toLowerCase(Locale.ROOT);
                     commands.add(command);
