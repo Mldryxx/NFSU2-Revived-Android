@@ -20,8 +20,8 @@ final class ModsBackup {
 
     static File create(File gameRoot) throws Exception {
         if (gameRoot == null || !gameRoot.isDirectory()) throw new FileNotFoundException("Game folder not found.");
-        requireDatabase(gameRoot, "GLOBAL", "GLOBALB.LZC");
-        requireDatabase(gameRoot, "FRONTEND", "FRONTB.LZC");
+        requireDatabase(gameRoot, "GLOBAL", "GLOBALB.LZC", "GLOBALB.BUN");
+        requireDatabase(gameRoot, "FRONTEND", "FRONTB.LZC", "FRONTB.BUN");
         requireDatabase(gameRoot, "LANGUAGES", "ENGLISH.BIN");
 
         String stamp = new java.text.SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(new Date());
