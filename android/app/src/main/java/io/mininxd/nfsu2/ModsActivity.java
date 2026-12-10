@@ -297,15 +297,13 @@ public final class ModsActivity extends Activity {
                     if (trimmed.isEmpty() || trimmed.startsWith("//") || trimmed.startsWith("#")
                             || trimmed.startsWith("{") || trimmed.startsWith("}")
                             || trimmed.equalsIgnoreCase("[VERSN2]") || trimmed.equalsIgnoreCase("[VERSN3]")) continue;
-                    String[] parts = trimmed.split("\\s+", 2);
-                    String command = parts[0].toLowerCase(Locale.ROOT);
+                    List<String> parts = EndscriptLineParser.split(trimmed);
+                    if (parts.isEmpty()) continue;
+                    String command = parts.get(0).toLowerCase(Locale.ROOT);
                     commands.add(command);
                     if (!isKnownEndscriptCommand(command)) unknownCommands.add(command);
                     if (command.equals("append")) {
-                        String include = parts.length > 1 ? parts[1].trim() : "";
-                        if (include.length() >= 2 && ((include.charAt(0) == '"' && include.charAt(include.length() - 1) == '"')
-                                || (include.charAt(0) == '\'' && include.charAt(include.length() - 1) == '\'')))
-                            include = include.substring(1, include.length() - 1);
+                        String include = parts.size() > 1 ? parts.get(1).trim() : "";
                         String resolved = resolveArchiveInclude(scriptBase, include);
                         ZipEntry included = null;
                         if (resolved != null) {
@@ -333,8 +331,8 @@ public final class ModsActivity extends Activity {
                             || command.equals("import") || command.equals("import_all")
                             || command.contains("texture") || command.contains("ini")
                             || command.contains("string")) dataTargets.add(command);
-                    if (command.equals("version") && parts.length > 1)
-                        scriptWarnings.append("\\n- Script version declaration: ").append(parts[1]);
+                    if (command.equals("version") && parts.size() > 1)
+                        scriptWarnings.append("\\n- Script version declaration: ").append(parts.get(1));
                 }
             }
         }
