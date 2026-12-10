@@ -236,6 +236,7 @@ public final class ModsActivity extends Activity {
         Set<String> commands = new java.util.TreeSet<>();
         Set<String> unknownCommands = new java.util.TreeSet<>();
         Set<String> dataTargets = new java.util.TreeSet<>();
+        Set<String> fileTargets = new java.util.TreeSet<>();
         StringBuilder scriptWarnings = new StringBuilder();
 
         try (ZipFile zip = new ZipFile(archive)) {
@@ -331,6 +332,7 @@ public final class ModsActivity extends Activity {
                             || command.equals("import") || command.equals("import_all")
                             || command.contains("texture") || command.contains("ini")
                             || command.contains("string")) dataTargets.add(command);
+                    EndscriptLineParser.collectFileTargets(parts, fileTargets);
                     if (command.equals("version") && parts.size() > 1)
                         scriptWarnings.append("\\n- Script version declaration: ").append(parts.get(1));
                 }
@@ -357,6 +359,14 @@ public final class ModsActivity extends Activity {
             out.append("\nUnrecognized commands (compatibility review required): ").append(String.join(", ", unknownCommands));
         if (!dataTargets.isEmpty())
             out.append("\n\nCommands touching structured game data: ").append(String.join(", ", dataTargets));
+        if (!fileTargets.isEmpty()) {
+            out.append("\n\nFile targets identified (dry-run only):");
+            int shownTargets = 0;
+            for (String target : fileTargets) {
+                if (shownTargets++ == 40) { out.append("\n…"); break; }
+                out.append("\n• ").append(target);
+            }
+        }
         if (scriptWarnings.length() > 0) out.append("\n\nScript notes:").append(scriptWarnings);
         out.append("\n\nSafety: scripts are inspected as text only. Nothing is executed and no game file is changed.");
         out.append("\nNext requirement: a compatible Endscript runtime plus Unlimiter validation before installation.");
