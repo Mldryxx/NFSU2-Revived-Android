@@ -353,7 +353,7 @@ public final class ModsActivity extends Activity {
     }
 
     private String normalizeArchivePath(String value) {
-        String p = value == null ? "" : value.replace('\\\\', '/');
+        String p = value == null ? "" : value.replace('\\', '/');
         while (p.startsWith("./")) p = p.substring(2);
         return p;
     }
