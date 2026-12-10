@@ -13,6 +13,14 @@
         </activity>
         <activity android:name=".GpuProbeActivity" android:exported="false"
             android:process=":gpu_probe" android:screenOrientation="sensorLandscape" />
+        <activity android:name=".ModsActivity" android:exported="true" android:process=":mods"
+            android:label="NFSU2 Mods Loader" android:icon="@drawable/ic_mods"
+            android:roundIcon="@drawable/ic_mods" android:launchMode="singleTop">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
         <activity android:name=".LauncherActivity" android:exported="true" android:screenOrientation="sensorLandscape"
             android:theme="@android:style/Theme.DeviceDefault.NoActionBar.Fullscreen">
             <intent-filter>
