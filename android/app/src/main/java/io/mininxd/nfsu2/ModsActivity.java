@@ -298,6 +298,16 @@ public final class ModsActivity extends Activity {
                     String base = launcher.contains("/") ? launcher.substring(0, launcher.lastIndexOf('/')) : "";
                     String resolved = resolveArchiveInclude(base, declared);
                     ZipEntry target = resolved == null ? null : zip.getEntry(resolved);
+                    if (target == null && resolved != null) {
+                        Enumeration<? extends ZipEntry> candidates = zip.entries();
+                        while (candidates.hasMoreElements()) {
+                            ZipEntry candidate = candidates.nextElement();
+                            if (normalizeArchivePath(candidate.getName()).equalsIgnoreCase(resolved)) {
+                                target = candidate;
+                                break;
+                            }
+                        }
+                    }
                     if (target == null) {
                         scriptWarnings.append("\n- ").append(launcher)
                                 .append(" declares a missing or unsafe Endscript: ").append(declared);
