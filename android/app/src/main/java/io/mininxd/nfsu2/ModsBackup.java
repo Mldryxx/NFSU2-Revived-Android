@@ -102,6 +102,8 @@ final class ModsBackup {
                             || name.equals("..") || name.startsWith("../") || name.contains("/../"))
                         throw new IOException("Unsafe path in backup: " + name);
                     String relative = version2 ? name : "GLOBAL/" + name;
+                    if (!isAllowedBackupPath(relative))
+                        throw new IOException("Path is outside the supported NFSU2 backup scope: " + relative);
                     File staged = new File(payload, relative);
                     if (!staged.getCanonicalPath().startsWith(payload.getCanonicalPath() + File.separator))
                         throw new IOException("Backup path escapes staging folder.");
@@ -165,6 +167,15 @@ final class ModsBackup {
         } finally {
             deleteTree(stage);
         }
+    }
+
+    private static boolean isAllowedBackupPath(String relative) {
+        String normalized = relative.replace('\\\\', '/');
+        for (String root : ROOTS) {
+            if (normalized.equalsIgnoreCase(root) || normalized.regionMatches(true, 0, root + "/", 0, root.length() + 1))
+                return true;
+        }
+        return false;
     }
 
     private static void collectFiles(File root, File current, List<File> out) throws IOException {
