@@ -25,7 +25,7 @@ final class ModsBackup {
             addTree(global, global, out, count, total);
             if (count[0] == 0) throw new IOException("GLOBAL folder contains no files.");
             return target;
-        } catch (Throwable error) {
+        } catch (Exception error) {
             target.delete();
             throw error;
         }
