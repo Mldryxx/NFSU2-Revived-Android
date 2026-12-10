@@ -148,8 +148,8 @@ final class ModsBackup {
                     File parent = destination.getParentFile();
                     if (parent != null && !parent.mkdirs() && !parent.isDirectory())
                         throw new IOException("Cannot create " + parent);
-                    copyFile(staged, destination);
                     committed.add(destination);
+                    copyFile(staged, destination);
                 }
             } catch (Exception failure) {
                 Collections.reverse(committed);
