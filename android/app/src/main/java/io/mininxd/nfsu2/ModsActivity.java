@@ -1,0 +1,306 @@
+package io.mininxd.nfsu2;
+
+import android.app.Activity;
+import android.app.AlertDialog;
+import android.content.Intent;
+import android.database.Cursor;
+import android.net.Uri;
+import android.os.Bundle;
+import android.os.Environment;
+import android.provider.OpenableColumns;
+import android.view.Gravity;
+import android.view.View;
+import android.widget.Button;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.TextView;
+import android.graphics.Color;
+import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
+
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.InputStream;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Comparator;
+import java.util.Enumeration;
+import java.util.List;
+import java.util.Locale;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipFile;
+
+/**
+ * Separate launcher entry for managing NFSU2 car/mod packages.
+ *
+ * Imported archives are kept intact in Mods/Inbox. The activity deliberately does not
+ * apply Installer.end scripts or overwrite game databases: add-on installation requires
+ * the Binary/Endscript and Unlimiter runtime pipeline, which must be validated separately.
+ */
+public final class ModsActivity extends Activity {
+    private static final int REQUEST_IMPORT = 701;
+    private static final int BG = Color.rgb(13, 13, 13);
+    private static final int PANEL = Color.rgb(28, 28, 28);
+    private static final int ACCENT = Color.rgb(200, 240, 136);
+    private static final int MUTED = Color.rgb(185, 185, 185);
+
+    private LinearLayout list;
+    private TextView status;
+    private File inbox;
+
+    @Override protected void onCreate(Bundle state) {
+        super.onCreate(state);
+        getWindow().setStatusBarColor(BG);
+        getWindow().setNavigationBarColor(BG);
+        getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
+                & ~View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR);
+        buildUi();
+        resolveInbox();
+        refresh();
+    }
+
+    private int dp(float value) {
+        return (int) (value * getResources().getDisplayMetrics().density + 0.5f);
+    }
+
+    private GradientDrawable shape(int color, int stroke) {
+        GradientDrawable d = new GradientDrawable();
+        d.setColor(color);
+        d.setCornerRadius(dp(12));
+        if (stroke != 0) d.setStroke(dp(1), stroke);
+        return d;
+    }
+
+    private TextView text(String value, int size, int color, boolean bold) {
+        TextView v = new TextView(this);
+        v.setText(value);
+        v.setTextSize(size);
+        v.setTextColor(color);
+        if (bold) v.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        return v;
+    }
+
+    private Button button(String value) {
+        Button b = new Button(this);
+        b.setText(value);
+        b.setTextColor(Color.BLACK);
+        b.setAllCaps(false);
+        b.setTextSize(14);
+        b.setBackground(shape(ACCENT, 0));
+        return b;
+    }
+
+    private void buildUi() {
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setPadding(dp(18), dp(20), dp(18), dp(14));
+        root.setBackgroundColor(BG);
+
+        TextView title = text("NFSU2 Mods Loader", 24, Color.WHITE, true);
+        root.addView(title);
+
+        TextView subtitle = text("Import and manage car add-on packages", 13, MUTED, false);
+        LinearLayout.LayoutParams sub = new LinearLayout.LayoutParams(-1, -2);
+        sub.topMargin = dp(4);
+        root.addView(subtitle, sub);
+
+        LinearLayout actions = new LinearLayout(this);
+        actions.setOrientation(LinearLayout.HORIZONTAL);
+        Button add = button("Import ZIP");
+        add.setOnClickListener(v -> chooseArchive());
+        actions.addView(add, new LinearLayout.LayoutParams(0, dp(48), 1f));
+        Button reload = button("Refresh");
+        reload.setOnClickListener(v -> refresh());
+        LinearLayout.LayoutParams reloadLp = new LinearLayout.LayoutParams(0, dp(48), 1f);
+        reloadLp.leftMargin = dp(8);
+        actions.addView(reload, reloadLp);
+        LinearLayout.LayoutParams actionsLp = new LinearLayout.LayoutParams(-1, -2);
+        actionsLp.topMargin = dp(18);
+        root.addView(actions, actionsLp);
+
+        status = text("", 12, MUTED, false);
+        LinearLayout.LayoutParams statusLp = new LinearLayout.LayoutParams(-1, -2);
+        statusLp.topMargin = dp(12);
+        root.addView(status, statusLp);
+
+        ScrollView scroll = new ScrollView(this);
+        list = new LinearLayout(this);
+        list.setOrientation(LinearLayout.VERTICAL);
+        scroll.addView(list);
+        LinearLayout.LayoutParams scrollLp = new LinearLayout.LayoutParams(-1, 0, 1f);
+        scrollLp.topMargin = dp(12);
+        root.addView(scroll, scrollLp);
+
+        TextView foot = text("Packages are stored separately from the game. Add-On scripts and Unlimiter-dependent installs will only be applied after the installer/runtime is validated; importing a ZIP does not install the car yet.", 11, MUTED, false);
+        LinearLayout.LayoutParams footLp = new LinearLayout.LayoutParams(-1, -2);
+        footLp.topMargin = dp(10);
+        root.addView(foot, footLp);
+
+        setContentView(root);
+    }
+
+    private void resolveInbox() {
+        File game = LauncherActivity.gameRoot(this);
+        if (game == null || !game.isDirectory()) {
+            inbox = null;
+            return;
+        }
+        inbox = new File(new File(game, "Mods"), "Inbox");
+        if (!inbox.isDirectory()) inbox.mkdirs();
+    }
+
+    private void chooseArchive() {
+        Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        i.addCategory(Intent.CATEGORY_OPENABLE);
+        i.setType("*/*");
+        i.putExtra(Intent.EXTRA_MIME_TYPES, new String[] {
+                "application/zip", "application/x-zip-compressed", "application/octet-stream"
+        });
+        i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
+        startActivityForResult(i, REQUEST_IMPORT);
+    }
+
+    @Override protected void onActivityResult(int request, int result, Intent data) {
+        super.onActivityResult(request, result, data);
+        if (request != REQUEST_IMPORT || result != RESULT_OK || data == null || data.getData() == null) return;
+        Uri uri = data.getData();
+        String name = displayName(uri);
+        if (name == null || !name.toLowerCase(Locale.ROOT).endsWith(".zip")) {
+            message("ZIP required", "For now, import a .zip car package. 7Z/RAR support will be added with the archive backend.");
+            return;
+        }
+        resolveInbox();
+        if (inbox == null) {
+            message("Game folder not found", "Open NFSU2 Revived and select the folder containing SPEED2.EXE first.");
+            return;
+        }
+        File target = uniqueFile(name);
+        try (InputStream in = getContentResolver().openInputStream(uri);
+             FileOutputStream out = new FileOutputStream(target)) {
+            if (in == null) throw new IllegalStateException("Cannot read selected file");
+            byte[] buffer = new byte[32768];
+            long total = 0;
+            int n;
+            while ((n = in.read(buffer)) != -1) {
+                total += n;
+                if (total > 1024L * 1024L * 1024L) throw new IllegalStateException("Archive exceeds 1 GB");
+                out.write(buffer, 0, n);
+            }
+            String report = inspect(target);
+            message("Package imported", name + "\n\n" + report + "\n\nSaved in: " + target.getAbsolutePath());
+            refresh();
+        } catch (Throwable e) {
+            if (target.exists()) target.delete();
+            message("Import failed", e.getMessage() == null ? e.toString() : e.getMessage());
+        }
+    }
+
+    private String displayName(Uri uri) {
+        try (Cursor c = getContentResolver().query(uri, null, null, null, null)) {
+            if (c != null && c.moveToFirst()) {
+                int i = c.getColumnIndex(OpenableColumns.DISPLAY_NAME);
+                if (i >= 0) return c.getString(i);
+            }
+        } catch (Throwable ignored) {}
+        String last = uri.getLastPathSegment();
+        return last == null ? "car-pack.zip" : last;
+    }
+
+    private File uniqueFile(String name) {
+        String safe = name.replaceAll("[^A-Za-z0-9._ -]", "_").trim();
+        if (safe.isEmpty()) safe = "car-pack.zip";
+        File f = new File(inbox, safe);
+        int n = 2;
+        while (f.exists()) {
+            int dot = safe.toLowerCase(Locale.ROOT).endsWith(".zip") ? safe.length() - 4 : safe.length();
+            f = new File(inbox, safe.substring(0, dot) + " (" + n++ + ")" + safe.substring(dot));
+        }
+        return f;
+    }
+
+    private String inspect(File archive) throws Exception {
+        boolean installer = false, carGeometry = false, carFolder = false, unlimiter = false;
+        int entries = 0;
+        try (ZipFile zip = new ZipFile(archive)) {
+            Enumeration<? extends ZipEntry> all = zip.entries();
+            while (all.hasMoreElements()) {
+                ZipEntry e = all.nextElement();
+                if (++entries > 100000) throw new IllegalStateException("Archive contains too many entries");
+                String p = e.getName().replace('\\', '/').toLowerCase(Locale.ROOT);
+                while (p.startsWith("./")) p = p.substring(2);
+                if (p.endsWith("/installer.end") || p.endsWith("/install.end") || p.endsWith(".endlauncher")) installer = true;
+                if (p.endsWith("/geometry.bin")) carGeometry = true;
+                if (p.contains("nfsu2unlimiter") || p.endsWith("/unlimiter.asi")) unlimiter = true;
+                if (p.startsWith("cars/") || p.contains("/cars/")) carFolder = true;
+            }
+        }
+        String type;
+        if (installer) type = "Add-On / Binary installer package detected (Installer.end or .endlauncher).";
+        else if (carGeometry || carFolder) type = "Car data package detected. It may be a replacement mod; no Add-On database installer was found.";
+        else type = "ZIP archive imported. Car package type could not be identified.";
+        if (unlimiter) type += "\nUnlimiter files detected.";
+        type += "\nEntries scanned: " + entries;
+        type += "\nStatus: imported to the library only; game files have not been modified.";
+        return type;
+    }
+
+    private void refresh() {
+        resolveInbox();
+        list.removeAllViews();
+        if (inbox == null) {
+            status.setText("Select the game folder from the main NFSU2 Revived launcher first.");
+            return;
+        }
+        status.setText("Package library: " + inbox.getAbsolutePath());
+        File[] files = inbox.listFiles((dir, name) -> name.toLowerCase(Locale.ROOT).endsWith(".zip"));
+        if (files == null || files.length == 0) {
+            TextView empty = text("No car packages imported yet.", 14, MUTED, false);
+            empty.setGravity(Gravity.CENTER);
+            empty.setPadding(0, dp(36), 0, dp(36));
+            list.addView(empty);
+            return;
+        }
+        List<File> sorted = new ArrayList<>();
+        Collections.addAll(sorted, files);
+        Collections.sort(sorted, Comparator.comparingLong(File::lastModified).reversed());
+        for (File f : sorted) addPackageRow(f);
+    }
+
+    private void addPackageRow(File archive) {
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setPadding(dp(14), dp(12), dp(14), dp(12));
+        card.setBackground(shape(PANEL, 0xFF333333));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
+        lp.bottomMargin = dp(9);
+        list.addView(card, lp);
+
+        TextView name = text(archive.getName(), 15, Color.WHITE, true);
+        card.addView(name);
+        TextView size = text(String.format(Locale.US, "%.1f MB · Imported", archive.length() / 1048576.0), 11, MUTED, false);
+        LinearLayout.LayoutParams sizeLp = new LinearLayout.LayoutParams(-1, -2);
+        sizeLp.topMargin = dp(4);
+        card.addView(size, sizeLp);
+        Button details = button("Inspect package");
+        LinearLayout.LayoutParams btnLp = new LinearLayout.LayoutParams(-1, dp(42));
+        btnLp.topMargin = dp(8);
+        card.addView(details, btnLp);
+        details.setOnClickListener(v -> {
+            try { message(archive.getName(), inspect(archive)); }
+            catch (Throwable e) { message("Invalid ZIP", e.getMessage()); }
+        });
+        card.setOnLongClickListener(v -> {
+            new AlertDialog.Builder(this).setTitle("Remove package?")
+                    .setMessage("Delete " + archive.getName() + " from the imported package library?")
+                    .setNegativeButton("Cancel", null)
+                    .setPositiveButton("Delete", (d, w) -> { archive.delete(); refresh(); })
+                    .show();
+            return true;
+        });
+    }
+
+    private void message(String title, String body) {
+        new AlertDialog.Builder(this).setTitle(title).setMessage(body)
+                .setPositiveButton("OK", null).show();
+    }
+}
