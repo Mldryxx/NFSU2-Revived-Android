@@ -320,7 +320,7 @@ public final class ModsActivity extends Activity {
                             }
                         }
                         if (included == null || included.isDirectory()) {
-                            scriptWarnings.append("\\n- ").append(script).append(":").append(lineNo)
+                            scriptWarnings.append("\n- ").append(script).append(":").append(lineNo)
                                     .append(" append target is missing or unsafe: ").append(include);
                         } else {
                             String includedPath = normalizeArchivePath(included.getName());
@@ -385,7 +385,7 @@ public final class ModsActivity extends Activity {
 
     private String resolveArchiveInclude(String base, String include) {
         if (include == null || include.trim().isEmpty()) return null;
-        String value = include.trim().replace('\\\\', '/');
+        String value = include.trim().replace('\\', '/');
         if (value.startsWith("/") || value.matches("^[A-Za-z]:.*")) return null;
         List<String> parts = new ArrayList<>();
         if (base != null && !base.isEmpty()) {
