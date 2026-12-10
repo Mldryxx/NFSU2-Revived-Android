@@ -61,7 +61,7 @@ final class ModsBackup {
             else if (child.isFile()) {
                 total[0] += child.length();
                 if (total[0] > MAX_BYTES) throw new IOException("Backup data exceeds 4 GB safety limit.");
-                String path = gameRoot.toURI().relativize(child.toURI()).getPath();
+                String path = child.getCanonicalPath().substring(gameRoot.getCanonicalPath().length() + 1).replace(File.separatorChar, '/');
                 if (path.isEmpty() || path.startsWith("../")) throw new IOException("Invalid game path: " + path);
                 out.putNextEntry(new ZipEntry(path));
                 try (InputStream in = new BufferedInputStream(new FileInputStream(child))) {
@@ -134,7 +134,7 @@ final class ModsBackup {
             List<File> committed = new ArrayList<>();
             try {
                 for (File staged : stagedFiles) {
-                    String relative = payload.toURI().relativize(staged.toURI()).getPath();
+                    String relative = staged.getCanonicalPath().substring(payload.getCanonicalPath().length() + 1).replace(File.separatorChar, '/');
                     File destination = new File(gameRoot, relative);
                     if (!destination.getCanonicalPath().startsWith(rootPath))
                         throw new IOException("Backup path escapes game folder.");
@@ -154,7 +154,7 @@ final class ModsBackup {
             } catch (Exception failure) {
                 Collections.reverse(committed);
                 for (File destination : committed) {
-                    String relative = gameRoot.toURI().relativize(destination.toURI()).getPath();
+                    String relative = destination.getCanonicalPath().substring(gameRoot.getCanonicalPath().length() + 1).replace(File.separatorChar, '/');
                     File saved = new File(rollback, relative);
                     if (saved.isFile()) copyFile(saved, destination);
                     else destination.delete();
