@@ -14,6 +14,7 @@ import android.widget.Button;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
+import org.json.JSONObject;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
@@ -22,6 +23,7 @@ import java.io.File;
 import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.BufferedReader;
+import java.io.ByteArrayOutputStream;
 import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
 import java.util.HashSet;
@@ -233,6 +235,7 @@ public final class ModsActivity extends Activity {
         int entries = 0;
         long expandedBytes = 0;
         Set<String> scriptPaths = new HashSet<>();
+        Set<String> launcherPaths = new HashSet<>();
         Set<String> commands = new java.util.TreeSet<>();
         Set<String> unknownCommands = new java.util.TreeSet<>();
         Set<String> dataTargets = new java.util.TreeSet<>();
@@ -252,12 +255,15 @@ public final class ModsActivity extends Activity {
                 String p = normalizeArchivePath(e.getName());
                 String lower = p.toLowerCase(Locale.ROOT);
                 if (lower.endsWith("/installer.end") || lower.equals("installer.end")
-                        || lower.endsWith("/install.end") || lower.equals("install.end")
-                        || lower.endsWith(".endlauncher")) {
+                        || lower.endsWith("/install.end") || lower.equals("install.end")) {
                     installer = true;
                     scriptPaths.add(p);
                 }
-                if (lower.endsWith(".end") || lower.endsWith(".endscript") || lower.endsWith(".endlauncher"))
+                if (lower.endsWith(".endlauncher")) {
+                    installer = true;
+                    launcherPaths.add(p);
+                }
+                if (lower.endsWith(".end") || lower.endsWith(".endscript"))
                     scriptPaths.add(p);
                 if (lower.endsWith("/geometry.bin") || lower.equals("geometry.bin")) carGeometry = true;
                 if (lower.contains("nfsu2unlimiter") || lower.endsWith("/unlimiter.asi")) unlimiter = true;
@@ -270,6 +276,38 @@ public final class ModsActivity extends Activity {
                         || p.toLowerCase(Locale.ROOT).endsWith("/install.end")
                         || p.equalsIgnoreCase("install.end"))
                 .findFirst().orElse(scriptPaths.isEmpty() ? "" : scriptPaths.iterator().next());
+        // .endlauncher is JSON metadata, not an Endscript command file.
+        // Resolve its declared Endscript entry relative to the launcher file.
+        for (String launcher : launcherPaths) {
+            ZipEntry launchEntry = zip.getEntry(launcher);
+            if (launchEntry == null) continue;
+            if (launchEntry.getSize() > 2L * 1024L * 1024L)
+                throw new IllegalStateException("Launcher metadata is larger than 2 MB: " + launcher);
+            try (InputStream launchIn = zip.getInputStream(launchEntry)) {
+                ByteArrayOutputStream launchBytes = new ByteArrayOutputStream();
+                byte[] launchBuffer = new byte[8192];
+                int launchRead;
+                while ((launchRead = launchIn.read(launchBuffer)) != -1) {
+                    if (launchBytes.size() + launchRead > 2L * 1024L * 1024L)
+                        throw new IllegalStateException("Launcher metadata is too large: " + launcher);
+                    launchBytes.write(launchBuffer, 0, launchRead);
+                }
+                JSONObject metadata = new JSONObject(new String(launchBytes.toByteArray(), StandardCharsets.UTF_8));
+                String declared = metadata.optString("Endscript", "").trim();
+                if (!declared.isEmpty()) {
+                    String base = launcher.contains("/") ? launcher.substring(0, launcher.lastIndexOf('/')) : "";
+                    String resolved = resolveArchiveInclude(base, declared);
+                    ZipEntry target = resolved == null ? null : zip.getEntry(resolved);
+                    if (target == null) {
+                        scriptWarnings.append("\n- ").append(launcher)
+                                .append(" declares a missing or unsafe Endscript: ").append(declared);
+                    } else if (!target.isDirectory()) {
+                        String targetPath = normalizeArchivePath(target.getName());
+                        if (!scriptPaths.contains(targetPath)) scriptPaths.add(targetPath);
+                    }
+                }
+            }
+        }
         List<String> pendingScripts = new ArrayList<>(scriptPaths);
         Set<String> scannedScripts = new HashSet<>();
         for (int scriptIndex = 0; scriptIndex < pendingScripts.size(); scriptIndex++) {
