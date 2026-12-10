@@ -44,13 +44,15 @@ final class ModsBackup {
         }
     }
 
-    private static void requireDatabase(File gameRoot, String folder, String name) throws IOException {
+    private static void requireDatabase(File gameRoot, String folder, String... names) throws IOException {
         File[] files = new File(gameRoot, folder).listFiles();
         if (files == null) throw new FileNotFoundException(folder + " folder not found.");
-        for (File file : files) if (file.isFile() && file.getName().equalsIgnoreCase(name)) return;
-        throw new FileNotFoundException(folder + "/" + name + " not found.");
+        for (File file : files) {
+            if (!file.isFile()) continue;
+            for (String name : names) if (file.getName().equalsIgnoreCase(name)) return;
+        }
+        throw new FileNotFoundException(folder + "/" + String.join(" or ", names) + " not found.");
     }
-
     private static void addTree(File gameRoot, File current, ZipOutputStream out, int[] count, long[] total) throws Exception {
         File[] children = current.listFiles();
         if (children == null) throw new IOException("Cannot read folder: " + current);
