@@ -229,6 +229,7 @@ public final class ModsActivity extends Activity {
         long expandedBytes = 0;
         Set<String> scriptPaths = new HashSet<>();
         Set<String> commands = new java.util.TreeSet<>();
+        Set<String> unknownCommands = new java.util.TreeSet<>();
         Set<String> dataTargets = new java.util.TreeSet<>();
         StringBuilder scriptWarnings = new StringBuilder();
 
@@ -283,6 +284,7 @@ public final class ModsActivity extends Activity {
                         String[] parts = trimmed.split("\\s+", 2);
                         String command = parts[0].toLowerCase(Locale.ROOT);
                         commands.add(command);
+                        if (!isKnownEndscriptCommand(command)) unknownCommands.add(command);
                         if (command.equals("append")) {
                             scriptWarnings.append("\n- ").append(script).append(":").append(lineNo)
                                     .append(" references another script (append); nested script validation is pending.");
@@ -315,12 +317,34 @@ public final class ModsActivity extends Activity {
                 out.append("\n• ").append(command);
             }
         }
+        if (!unknownCommands.isEmpty())
+            out.append("\nUnrecognized commands (compatibility review required): ").append(String.join(", ", unknownCommands));
         if (!dataTargets.isEmpty())
             out.append("\n\nCommands touching structured game data: ").append(String.join(", ", dataTargets));
         if (scriptWarnings.length() > 0) out.append("\n\nScript notes:").append(scriptWarnings);
         out.append("\n\nSafety: scripts are inspected as text only. Nothing is executed and no game file is changed.");
         out.append("\nNext requirement: a compatible Endscript runtime plus Unlimiter validation before installation.");
         return out.toString();
+    }
+
+    // Command names from the public Endscript command enum. This is a preflight check,
+    // not an execution engine; recognition does not imply that Android can safely apply it.
+    private boolean isKnownEndscriptCommand(String command) {
+        return (" invalid empty game version append update_collection update_string update_texture "
+                + "update_incareer add_collection add_string add_texture add_incareer "
+                + "remove_collection remove_string remove_texture remove_incareer copy_collection "
+                + "copy_texture copy_incareer replace_texture bind_textures add_or_update_string "
+                + "add_or_replace_texture static import import_all new delete watermark create_file "
+                + "create_folder erase_file erase_folder move_file move_folder generate directory "
+                + "filecount capacity checkbox combobox if stop_errors unlock_memory speedreflect "
+                + "unpack_stream pack_stream end infobox move_collection_up move_collection_down "
+                + "move_collection_first move_collection_last add_or_update_ini add_ini update_ini "
+                + "increase_collection decrease_collection discard add_inparts copy_inparts "
+                + "remove_inparts update_inparts move_inparts reverse_inparts sort_inparts "
+                + "replace_inparts clear_inparts add_attribute_inparts remove_attribute_inparts "
+                + "update_attribute_inparts move_attribute_inparts reverse_attribute_inparts "
+                + "sort_attribute_inparts add_custom_attribute_inparts update_custom_attribute_inparts "
+                + "remove_ini missing_performance_configs").contains(" " + command + " ");
     }
 
     private String normalizeArchivePath(String value) {
