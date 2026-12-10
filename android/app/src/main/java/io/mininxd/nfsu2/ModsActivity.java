@@ -337,6 +337,7 @@ public final class ModsActivity extends Activity {
                 }
             }
         }
+        } // end ZipFile inspection scope
 
         StringBuilder out = new StringBuilder();
         if (installer) out.append("Add-On installer script detected.");
