@@ -80,41 +80,115 @@ final class ModsBackup {
         boolean version2;
         try (ZipFile zip = new ZipFile(archive)) { version2 = zip.getEntry(MARKER) != null; }
 
+        File stage = new File(new File(gameRoot, "Mods"), "RestoreStage-" + System.currentTimeMillis());
+        File payload = new File(stage, "payload");
+        File rollback = new File(stage, "rollback");
+        if (!payload.mkdirs()) throw new IOException("Cannot create restore staging folder.");
         String rootPath = gameRoot.getCanonicalPath() + File.separator;
-        int count = 0;
+        Set<String> seen = new HashSet<>();
         long total = 0;
-        try (ZipInputStream in = new ZipInputStream(new BufferedInputStream(new FileInputStream(archive)))) {
-            ZipEntry entry;
-            byte[] buffer = new byte[32768];
-            while ((entry = in.getNextEntry()) != null) {
-                String name = entry.getName().replace('\\\\', '/');
-                if (name.equals(MARKER)) { in.closeEntry(); continue; }
-                if (name.isEmpty() || name.startsWith("/") || name.matches("^[A-Za-z]:.*")
-                        || name.equals("..") || name.startsWith("../") || name.contains("/../"))
-                    throw new IOException("Unsafe path in backup: " + name);
-                String relative = version2 ? name : "GLOBAL/" + name;
-                File output = new File(gameRoot, relative);
-                if (!output.getCanonicalPath().startsWith(rootPath))
-                    throw new IOException("Backup path escapes game folder.");
-                if (entry.isDirectory()) {
-                    if (!output.isDirectory() && !output.mkdirs()) throw new IOException("Cannot create " + output);
-                } else {
-                    File parent = output.getParentFile();
-                    if (parent != null && !parent.mkdirs() && !parent.isDirectory()) throw new IOException("Cannot create " + parent);
-                    try (OutputStream out = new BufferedOutputStream(new FileOutputStream(output))) {
-                        int n;
-                        while ((n = in.read(buffer)) != -1) {
-                            total += n;
-                            if (total > MAX_BYTES) throw new IOException("Restore exceeds 4 GB safety limit.");
-                            out.write(buffer, 0, n);
+        int entries = 0;
+
+        try {
+            // Phase 1: validate and extract the complete archive away from live game files.
+            try (ZipInputStream in = new ZipInputStream(new BufferedInputStream(new FileInputStream(archive)))) {
+                ZipEntry entry;
+                byte[] buffer = new byte[32768];
+                while ((entry = in.getNextEntry()) != null) {
+                    if (++entries > 100000) throw new IOException("Backup contains too many entries.");
+                    String name = entry.getName().replace('\\\\', '/');
+                    if (name.equals(MARKER)) { in.closeEntry(); continue; }
+                    if (name.isEmpty() || name.startsWith("/") || name.matches("^[A-Za-z]:.*")
+                            || name.equals("..") || name.startsWith("../") || name.contains("/../"))
+                        throw new IOException("Unsafe path in backup: " + name);
+                    String relative = version2 ? name : "GLOBAL/" + name;
+                    File staged = new File(payload, relative);
+                    if (!staged.getCanonicalPath().startsWith(payload.getCanonicalPath() + File.separator))
+                        throw new IOException("Backup path escapes staging folder.");
+                    if (!seen.add(relative)) throw new IOException("Duplicate backup path: " + relative);
+                    if (entry.isDirectory()) {
+                        if (!staged.isDirectory() && !staged.mkdirs()) throw new IOException("Cannot create " + staged);
+                    } else {
+                        File parent = staged.getParentFile();
+                        if (parent != null && !parent.mkdirs() && !parent.isDirectory())
+                            throw new IOException("Cannot create " + parent);
+                        try (OutputStream out = new BufferedOutputStream(new FileOutputStream(staged))) {
+                            int n;
+                            while ((n = in.read(buffer)) != -1) {
+                                total += n;
+                                if (total > MAX_BYTES) throw new IOException("Restore exceeds 4 GB safety limit.");
+                                out.write(buffer, 0, n);
+                            }
                         }
                     }
-                    count++;
+                    in.closeEntry();
                 }
-                in.closeEntry();
             }
+
+            List<File> stagedFiles = new ArrayList<>();
+            collectFiles(payload, payload, stagedFiles);
+            if (stagedFiles.isEmpty()) throw new IOException("Backup contains no files.");
+            if (!rollback.mkdirs()) throw new IOException("Cannot create rollback folder.");
+
+            // Phase 2: snapshot all destinations, then apply. Any failure restores every touched file.
+            List<File> committed = new ArrayList<>();
+            try {
+                for (File staged : stagedFiles) {
+                    String relative = payload.toURI().relativize(staged.toURI()).getPath();
+                    File destination = new File(gameRoot, relative);
+                    if (!destination.getCanonicalPath().startsWith(rootPath))
+                        throw new IOException("Backup path escapes game folder.");
+                    File saved = new File(rollback, relative);
+                    if (destination.exists()) {
+                        File parent = saved.getParentFile();
+                        if (parent != null && !parent.mkdirs() && !parent.isDirectory())
+                            throw new IOException("Cannot create rollback path.");
+                        copyFile(destination, saved);
+                    }
+                    File parent = destination.getParentFile();
+                    if (parent != null && !parent.mkdirs() && !parent.isDirectory())
+                        throw new IOException("Cannot create " + parent);
+                    copyFile(staged, destination);
+                    committed.add(destination);
+                }
+            } catch (Exception failure) {
+                Collections.reverse(committed);
+                for (File destination : committed) {
+                    String relative = gameRoot.toURI().relativize(destination.toURI()).getPath();
+                    File saved = new File(rollback, relative);
+                    if (saved.isFile()) copyFile(saved, destination);
+                    else destination.delete();
+                }
+                throw new IOException("Restore failed; previous files were rolled back: " + failure.getMessage(), failure);
+            }
+            return stagedFiles.size();
+        } finally {
+            deleteTree(stage);
         }
-        if (count == 0) throw new IOException("Backup contains no files.");
-        return count;
     }
+
+    private static void collectFiles(File root, File current, List<File> out) throws IOException {
+        File[] children = current.listFiles();
+        if (children == null) throw new IOException("Cannot read staging folder: " + current);
+        for (File child : children) {
+            if (child.isDirectory()) collectFiles(root, child, out);
+            else if (child.isFile()) out.add(child);
+        }
+    }
+
+    private static void copyFile(File source, File destination) throws IOException {
+        try (InputStream in = new BufferedInputStream(new FileInputStream(source));
+             OutputStream out = new BufferedOutputStream(new FileOutputStream(destination))) {
+            byte[] buffer = new byte[32768]; int n;
+            while ((n = in.read(buffer)) != -1) out.write(buffer, 0, n);
+        }
+    }
+
+    private static void deleteTree(File file) {
+        if (file == null || !file.exists()) return;
+        File[] children = file.listFiles();
+        if (children != null) for (File child : children) deleteTree(child);
+        file.delete();
+    }
+
 }
