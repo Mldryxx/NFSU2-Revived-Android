@@ -263,46 +263,77 @@ public final class ModsActivity extends Activity {
                 if (lower.startsWith("cars/") || lower.contains("/cars/")) carFolder = true;
             }
 
-            for (String script : scriptPaths) {
-                ZipEntry entry = zip.getEntry(script);
-                if (entry == null) {
-                    // ZIP entry names can retain their original slash style.
-                    Enumeration<? extends ZipEntry> retry = zip.entries();
-                    while (retry.hasMoreElements()) {
-                        ZipEntry candidate = retry.nextElement();
-                        if (normalizeArchivePath(candidate.getName()).equals(script)) { entry = candidate; break; }
-                    }
+            String rootScript = scriptPaths.stream()
+                .filter(p -> p.toLowerCase(Locale.ROOT).endsWith("/installer.end")
+                        || p.equalsIgnoreCase("installer.end")
+                        || p.toLowerCase(Locale.ROOT).endsWith("/install.end")
+                        || p.equalsIgnoreCase("install.end"))
+                .findFirst().orElse(scriptPaths.isEmpty() ? "" : scriptPaths.iterator().next());
+        String scriptBase = rootScript.contains("/") ? rootScript.substring(0, rootScript.lastIndexOf('/')) : "";
+        List<String> pendingScripts = new ArrayList<>(scriptPaths);
+        Set<String> scannedScripts = new HashSet<>();
+        for (int scriptIndex = 0; scriptIndex < pendingScripts.size(); scriptIndex++) {
+            String script = pendingScripts.get(scriptIndex);
+            if (!scannedScripts.add(script.toLowerCase(Locale.ROOT))) continue;
+            ZipEntry entry = zip.getEntry(script);
+            if (entry == null) {
+                Enumeration<? extends ZipEntry> retry = zip.entries();
+                while (retry.hasMoreElements()) {
+                    ZipEntry candidate = retry.nextElement();
+                    if (normalizeArchivePath(candidate.getName()).equalsIgnoreCase(script)) { entry = candidate; break; }
                 }
-                if (entry == null || entry.isDirectory()) continue;
-                if (entry.getSize() > 2L * 1024L * 1024L)
-                    throw new IllegalStateException("Installer script is larger than 2 MB: " + script);
-                try (BufferedReader reader = new BufferedReader(new InputStreamReader(
-                        zip.getInputStream(entry), StandardCharsets.UTF_8))) {
-                    String line;
-                    int lineNo = 0;
-                    while ((line = reader.readLine()) != null) {
-                        lineNo++;
-                        if (lineNo > 50000) throw new IllegalStateException("Installer script has too many lines: " + script);
-                        String trimmed = line.trim();
-                        if (trimmed.isEmpty() || trimmed.startsWith("//") || trimmed.startsWith("#")
-                                || trimmed.startsWith("{") || trimmed.startsWith("}")) continue;
-                        String[] parts = trimmed.split("\\s+", 2);
-                        String command = parts[0].toLowerCase(Locale.ROOT);
-                        commands.add(command);
-                        if (!isKnownEndscriptCommand(command)) unknownCommands.add(command);
-                        if (command.equals("append")) {
-                            scriptWarnings.append("\n- ").append(script).append(":").append(lineNo)
-                                    .append(" references another script (append); nested script validation is pending.");
+            }
+            if (entry == null || entry.isDirectory()) continue;
+            if (entry.getSize() > 2L * 1024L * 1024L)
+                throw new IllegalStateException("Installer script is larger than 2 MB: " + script);
+            try (BufferedReader reader = new BufferedReader(new InputStreamReader(
+                    zip.getInputStream(entry), StandardCharsets.UTF_8))) {
+                String line;
+                int lineNo = 0;
+                while ((line = reader.readLine()) != null) {
+                    lineNo++;
+                    if (lineNo > 50000) throw new IllegalStateException("Installer script has too many lines: " + script);
+                    String trimmed = line.trim();
+                    if (trimmed.isEmpty() || trimmed.startsWith("//") || trimmed.startsWith("#")
+                            || trimmed.startsWith("{") || trimmed.startsWith("}")) continue;
+                    String[] parts = trimmed.split("\\s+", 2);
+                    String command = parts[0].toLowerCase(Locale.ROOT);
+                    commands.add(command);
+                    if (!isKnownEndscriptCommand(command)) unknownCommands.add(command);
+                    if (command.equals("append")) {
+                        String include = parts.length > 1 ? parts[1].trim() : "";
+                        if (include.length() >= 2 && ((include.startsWith("\\\"") && include.endsWith("\\\""))
+                                || (include.startsWith("'") && include.endsWith("'"))))
+                            include = include.substring(1, include.length() - 1);
+                        String resolved = resolveArchiveInclude(scriptBase, include);
+                        ZipEntry included = null;
+                        if (resolved != null) {
+                            included = zip.getEntry(resolved);
+                            if (included == null) {
+                                Enumeration<? extends ZipEntry> retry = zip.entries();
+                                while (retry.hasMoreElements()) {
+                                    ZipEntry candidate = retry.nextElement();
+                                    if (normalizeArchivePath(candidate.getName()).equalsIgnoreCase(resolved)) {
+                                        included = candidate; break;
+                                    }
+                                }
+                            }
                         }
-                        if (command.contains("inparts") || command.contains("collection")
-                                || command.equals("import") || command.equals("import_all")
-                                || command.contains("texture") || command.contains("ini")
-                                || command.contains("string")) {
-                            dataTargets.add(command);
+                        if (included == null || included.isDirectory()) {
+                            scriptWarnings.append("\\n- ").append(script).append(":").append(lineNo)
+                                    .append(" append target is missing or unsafe: ").append(include);
+                        } else {
+                            String includedPath = normalizeArchivePath(included.getName());
+                            if (!scannedScripts.contains(includedPath.toLowerCase(Locale.ROOT)))
+                                pendingScripts.add(includedPath);
                         }
-                        if (command.equals("version") && parts.length > 1)
-                            scriptWarnings.append("\n- Script version declaration: ").append(parts[1]);
                     }
+                    if (command.contains("inparts") || command.contains("collection")
+                            || command.equals("import") || command.equals("import_all")
+                            || command.contains("texture") || command.contains("ini")
+                            || command.contains("string")) dataTargets.add(command);
+                    if (command.equals("version") && parts.length > 1)
+                        scriptWarnings.append("\\n- Script version declaration: ").append(parts[1]);
                 }
             }
         }
@@ -350,6 +381,22 @@ public final class ModsActivity extends Activity {
                 + "update_attribute_inparts move_attribute_inparts reverse_attribute_inparts "
                 + "sort_attribute_inparts add_custom_attribute_inparts update_custom_attribute_inparts "
                 + "remove_ini missing_performance_configs").contains(" " + command + " ");
+    }
+
+    private String resolveArchiveInclude(String base, String include) {
+        if (include == null || include.trim().isEmpty()) return null;
+        String value = include.trim().replace('\\\\', '/');
+        if (value.startsWith("/") || value.matches("^[A-Za-z]:.*")) return null;
+        List<String> parts = new ArrayList<>();
+        if (base != null && !base.isEmpty()) {
+            for (String part : base.split("/")) if (!part.isEmpty() && !part.equals(".")) parts.add(part);
+        }
+        for (String part : value.split("/")) {
+            if (part.isEmpty() || part.equals(".")) continue;
+            if (part.equals("..")) return null;
+            parts.add(part);
+        }
+        return String.join("/", parts);
     }
 
     private String normalizeArchivePath(String value) {
