@@ -114,6 +114,11 @@ public final class ModsActivity extends Activity {
         Button add = button("Import ZIP");
         add.setOnClickListener(v -> chooseArchive());
         actions.addView(add, new LinearLayout.LayoutParams(0, dp(48), 1f));
+        Button backup = button("Backup / Restore");
+        backup.setOnClickListener(v -> backupRestoreDialog());
+        LinearLayout.LayoutParams backupLp = new LinearLayout.LayoutParams(0, dp(48), 1f);
+        backupLp.leftMargin = dp(8);
+        actions.addView(backup, backupLp);
         Button reload = button("Refresh");
         reload.setOnClickListener(v -> refresh());
         LinearLayout.LayoutParams reloadLp = new LinearLayout.LayoutParams(0, dp(48), 1f);
@@ -351,6 +356,51 @@ public final class ModsActivity extends Activity {
         String p = value == null ? "" : value.replace('\\\\', '/');
         while (p.startsWith("./")) p = p.substring(2);
         return p;
+    }
+
+
+    private void backupRestoreDialog() {
+        File game = LauncherActivity.gameRoot(this);
+        File dir;
+        try { dir = ModsBackup.directory(game); }
+        catch (Throwable e) { message("Backup unavailable", e.getMessage()); return; }
+        File[] backups = dir.listFiles((d, n) -> n.toLowerCase(Locale.ROOT).endsWith(".zip"));
+        List<File> sorted = new ArrayList<>();
+        if (backups != null) {
+            Collections.addAll(sorted, backups);
+            Collections.sort(sorted, Comparator.comparingLong(File::lastModified).reversed());
+        }
+        List<String> labels = new ArrayList<>();
+        labels.add("Create backup of GLOBAL data");
+        for (File file : sorted) labels.add("Restore: " + file.getName());
+        new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                .setTitle("Game data safety")
+                .setItems(labels.toArray(new String[0]), (dialog, which) -> {
+                    if (which == 0) {
+                        try {
+                            File saved = ModsBackup.create(game);
+                            message("Backup created", saved.getName() + "\n" +
+                                    String.format(Locale.US, "%.1f MB", saved.length() / 1048576.0) +
+                                    "\n\n" + saved.getAbsolutePath());
+                        } catch (Throwable e) {
+                            message("Backup failed", e.getMessage() == null ? e.toString() : e.getMessage());
+                        }
+                    } else {
+                        File selected = sorted.get(which - 1);
+                        new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                                .setTitle("Restore GLOBAL backup?")
+                                .setMessage("This overwrites current files in GLOBAL. Create a fresh backup first if you have made changes.\n\n" + selected.getName())
+                                .setNegativeButton("Cancel", null)
+                                .setPositiveButton("Restore", (d, w) -> {
+                                    try {
+                                        int count = ModsBackup.restore(game, selected);
+                                        message("Restore completed", "Restored files: " + count);
+                                    } catch (Throwable e) {
+                                        message("Restore failed", e.getMessage() == null ? e.toString() : e.getMessage());
+                                    }
+                                }).show();
+                    }
+                }).show();
     }
 
     private void refresh() {
