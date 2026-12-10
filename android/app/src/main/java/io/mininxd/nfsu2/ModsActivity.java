@@ -302,8 +302,8 @@ public final class ModsActivity extends Activity {
                     if (!isKnownEndscriptCommand(command)) unknownCommands.add(command);
                     if (command.equals("append")) {
                         String include = parts.length > 1 ? parts[1].trim() : "";
-                        if (include.length() >= 2 && ((include.startsWith("\\\"") && include.endsWith("\\\""))
-                                || (include.startsWith("'") && include.endsWith("'"))))
+                        if (include.length() >= 2 && ((include.charAt(0) == '"' && include.charAt(include.length() - 1) == '"')
+                                || (include.charAt(0) == '\'' && include.charAt(include.length() - 1) == '\'')))
                             include = include.substring(1, include.length() - 1);
                         String resolved = resolveArchiveInclude(scriptBase, include);
                         ZipEntry included = null;
