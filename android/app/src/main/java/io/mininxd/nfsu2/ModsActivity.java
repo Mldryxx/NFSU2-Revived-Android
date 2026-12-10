@@ -371,7 +371,7 @@ public final class ModsActivity extends Activity {
             Collections.sort(sorted, Comparator.comparingLong(File::lastModified).reversed());
         }
         List<String> labels = new ArrayList<>();
-        labels.add("Create backup of GLOBAL data");
+        labels.add("Create full Add-On backup");
         for (File file : sorted) labels.add("Restore: " + file.getName());
         new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
                 .setTitle("Game data safety")
@@ -389,7 +389,7 @@ public final class ModsActivity extends Activity {
                         File selected = sorted.get(which - 1);
                         new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
                                 .setTitle("Restore GLOBAL backup?")
-                                .setMessage("This overwrites current files in GLOBAL. Create a fresh backup first if you have made changes.\n\n" + selected.getName())
+                                .setMessage("This restores GLOBAL, FRONTEND, LANGUAGES, CARS and scripts/UnlimiterData files from the selected snapshot. Current files with matching paths will be overwritten. Create a fresh backup first if you have made changes.\n\n" + selected.getName())
                                 .setNegativeButton("Cancel", null)
                                 .setPositiveButton("Restore", (d, w) -> {
                                     try {
