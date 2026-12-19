@@ -107,6 +107,8 @@ public final class GameActivity extends NativeActivity {
     }
     private PopupWindow controlsWindow;
     private DiagnosticOverlay diagnosticOverlay;
+    private SnowfallOverlay snowfallOverlay;
+    private PopupWindow snowWindow;
     private RacingControlsView touchControls;
     private boolean statusHidden;
     private Runnable statusHideTask;
@@ -654,6 +656,21 @@ public final class GameActivity extends NativeActivity {
         if (Build.VERSION.SDK_INT >= 22) {
             controlsWindow.setAttachedInDecor(true);
         }
+
+        // APK-side snowfall: a transparent, non-interactive layer above the game.
+        // It leaves GLOBALB.BUN and all other game files untouched.
+        snowfallOverlay = new SnowfallOverlay(this);
+        snowWindow = new PopupWindow(snowfallOverlay, ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT, false);
+        snowWindow.setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(Color.TRANSPARENT));
+        snowWindow.setClippingEnabled(false);
+        snowWindow.setFocusable(false);
+        snowWindow.setTouchable(false);
+        snowWindow.setOutsideTouchable(false);
+        if (Build.VERSION.SDK_INT >= 22) {
+            snowWindow.setAttachedInDecor(true);
+        }
+
         java.util.ArrayList<String> cheats = launch.getStringArrayListExtra("cheats");
         if (cheats == null) cheats = GameOptions.getActiveCheatCodes(this);
         if (!cheats.isEmpty()) applyCheatCodes(cheats);
@@ -815,6 +832,8 @@ public final class GameActivity extends NativeActivity {
     @Override public void onWindowFocusChanged(boolean focused) {
         super.onWindowFocusChanged(focused);
         if(!focused) {
+            if (snowfallOverlay != null) snowfallOverlay.setRunning(false);
+            if (snowWindow != null) snowWindow.dismiss();
             if(touchControls!=null)touchControls.releaseAll();
             AdhocRoamClient.nativeGamepadAxes(null, null);
             javaPadStickActive = false;
@@ -837,6 +856,14 @@ public final class GameActivity extends NativeActivity {
             if (wasBackgrounded) {
                 showRecoveryDialog();
                 return;
+            }
+        }
+        if (focused && foreground && snowWindow != null && !snowWindow.isShowing()) {
+            try {
+                snowWindow.showAtLocation(getWindow().getDecorView(), Gravity.TOP | Gravity.START, 0, 0);
+                if (snowfallOverlay != null) snowfallOverlay.setRunning(true);
+            } catch (Exception e) {
+                GameLog.w("Snow", "Could not show snowfall overlay: " + e.getMessage());
             }
         }
         if (focused && foreground && statusWindow != null && !statusHidden && !statusWindow.isShowing()) {
@@ -868,6 +895,8 @@ public final class GameActivity extends NativeActivity {
         updateTiltSensor();
         if(inputManager!=null)inputManager.unregisterInputDeviceListener(gamepadListener);
         if (statusWindow != null) statusWindow.dismiss();
+        if (snowfallOverlay != null) snowfallOverlay.setRunning(false);
+        if (snowWindow != null) snowWindow.dismiss();
         if (touchControls != null) {touchControls.removeCallbacks(updateControlMode);touchControls.releaseAll();}
         AdhocRoamClient.nativeGamepadAxes(null, null);
         javaPadStickActive = false;
@@ -1115,6 +1144,8 @@ public final class GameActivity extends NativeActivity {
         stopCompanionTicker();
         GpuClockGovernor.stop();
         if (diagnosticOverlay != null) diagnosticOverlay.stop();
+        if (snowfallOverlay != null) snowfallOverlay.setRunning(false);
+        if (snowWindow != null) snowWindow.dismiss();
         AdhocRoamClient.getInstance().stop();
         // Each launch uses a fresh guest machine in the dedicated :game process.
         android.os.Process.killProcess(android.os.Process.myPid());
