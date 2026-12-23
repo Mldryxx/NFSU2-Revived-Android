@@ -27,6 +27,8 @@
 |---|---|---|---|
 | **NFSU2 Revived APK** | `arm64-v8a` | Android 10+ (API 29), Vulkan 1.1+ | [Download Latest Release](https://github.com/mininxd/NFSU2-Revived-Android/releases/latest) |
 
+Release builds use the separate Android application ID `io.mininxd.nfsu2.revived`, so they can be installed alongside builds using the original `io.mininxd.nfsu2` ID.
+
 > [!NOTE]
 > **Game assets are not included.** You must provide original PC game files from a legally owned copy of Need for Speed: Underground 2.
 

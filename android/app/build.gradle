@@ -22,6 +22,7 @@ android {
     }
     buildTypes {
         release {
+            applicationIdSuffix '.revived'
             signingConfig signingConfigs.release
             minifyEnabled false
         }
