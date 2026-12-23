@@ -41,6 +41,16 @@ src/recomp/gen_server/
 # Reference repositories for reference coding (XERJ)
 ref/
 .agents/
+!.agents/
+!.agents/skills/
+!.agents/skills/antislop/
+!.agents/skills/antislop/**
+!.agents/skills/antislop-ui/
+!.agents/skills/antislop-ui/**
+!.agents/skills/antislop-layoutmobile/
+!.agents/skills/antislop-layoutmobile/**
+!.agents/skills/antislop-copywriting/
+!.agents/skills/antislop-copywriting/**
 .xerj-data/
 
 # Tester diagnostic reports

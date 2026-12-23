@@ -106,14 +106,14 @@ public final class ModsActivity extends Activity {
         TextView title = text("NFSU2 Mods Loader", 24, Color.WHITE, true);
         root.addView(title);
 
-        TextView subtitle = text("Import and manage car add-on packages", 13, MUTED, false);
+        TextView subtitle = text("Import ASI plugins or inspect car add-on ZIPs", 13, MUTED, false);
         LinearLayout.LayoutParams sub = new LinearLayout.LayoutParams(-1, -2);
         sub.topMargin = dp(4);
         root.addView(subtitle, sub);
 
         LinearLayout actions = new LinearLayout(this);
         actions.setOrientation(LinearLayout.HORIZONTAL);
-        Button add = button("Import ZIP");
+        Button add = button("Import .ASI / ZIP");
         add.setOnClickListener(v -> chooseArchive());
         actions.addView(add, new LinearLayout.LayoutParams(0, dp(48), 1f));
         Button backup = button("Backup / Restore");
@@ -143,7 +143,7 @@ public final class ModsActivity extends Activity {
         scrollLp.topMargin = dp(12);
         root.addView(scroll, scrollLp);
 
-        TextView foot = text("Packages are stored separately from the game. Add-On scripts and Unlimiter-dependent installs will only be applied after the installer/runtime is validated; importing a ZIP does not install the car yet.", 11, MUTED, false);
+        TextView foot = text("Imported .ASI files go to scripts/ and are tried on the next launch when the ASI Loader is enabled. ZIP car packages are stored and inspected only; they are not installed.", 11, MUTED, false);
         LinearLayout.LayoutParams footLp = new LinearLayout.LayoutParams(-1, -2);
         footLp.topMargin = dp(10);
         root.addView(foot, footLp);
@@ -166,7 +166,8 @@ public final class ModsActivity extends Activity {
         i.addCategory(Intent.CATEGORY_OPENABLE);
         i.setType("*/*");
         i.putExtra(Intent.EXTRA_MIME_TYPES, new String[] {
-                "application/zip", "application/x-zip-compressed", "application/octet-stream"
+                "application/zip", "application/x-zip-compressed", "application/octet-stream",
+                "application/x-msdownload", "application/vnd.microsoft.portable-executable"
         });
         i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
         startActivityForResult(i, REQUEST_IMPORT);
@@ -177,8 +178,23 @@ public final class ModsActivity extends Activity {
         if (request != REQUEST_IMPORT || result != RESULT_OK || data == null || data.getData() == null) return;
         Uri uri = data.getData();
         String name = displayName(uri);
+        if (name != null && name.toLowerCase(Locale.ROOT).endsWith(".asi")) {
+            File game = LauncherActivity.gameRoot(this);
+            if (game == null || !game.isDirectory()) {
+                message("Game folder not found", "Open NFSU2 Revived and select the folder containing SPEED2.EXE first.");
+                return;
+            }
+            try (InputStream in = getContentResolver().openInputStream(uri)) {
+                File installed = AsiPluginImport.install(in, new File(game, "scripts"), name);
+                message("ASI plugin imported", installed.getAbsolutePath()
+                        + "\n\nThe Android ASI Loader will try it on the next game launch when enabled. Compatibility depends on its Windows API usage and the game version.");
+            } catch (Exception e) {
+                message("ASI import failed", e.getMessage() == null ? e.toString() : e.getMessage());
+            }
+            return;
+        }
         if (name == null || !name.toLowerCase(Locale.ROOT).endsWith(".zip")) {
-            message("ZIP required", "For now, import a .zip car package. 7Z/RAR support will be added with the archive backend.");
+            message("Unsupported file", "Select a .ASI plugin or a .zip car package.");
             return;
         }
         resolveInbox();
