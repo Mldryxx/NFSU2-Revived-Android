@@ -7,6 +7,7 @@
 #include "roam_affinity.h"
 #include "roam_powervr.h"
 #include "../asi/asi_loader.h"
+#include "../asi/asi_log.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -2793,11 +2794,24 @@ static int asi_build_recomp_table(void) {
 }
 
 static void asi_boot_from_game_runtime(const char *game_root) {
-    if (s_asi_boot_attempted || !s_modloader_boot_enabled) return;
+    if (!s_asi_boot_attempted) {
+        asi_log_init(game_root);
+        asi_log_info("Game runtime reached; ASI modloader enabled=%d",
+                     s_modloader_boot_enabled);
+    }
+    if (s_asi_boot_attempted) {
+        asi_log_info("ASI boot already attempted; skipping");
+        return;
+    }
+    if (!s_modloader_boot_enabled) {
+        asi_log_info("ASI boot disabled; no plugins will be started");
+        return;
+    }
     if (!game_root || !game_root[0] || !g_p_mem_base || !*g_p_mem_base ||
         !g_p_recomp_lookup || !g_p_esp || !*g_p_esp) {
         __android_log_print(ANDROID_LOG_WARN, "NFSU2-ASI",
             "ASI boot deferred: game path, guest memory, or runtime registers are not ready");
+        asi_log_warn("ASI boot deferred: game path, guest memory, or runtime registers are not ready");
         return;
     }
     if (!asi_build_recomp_table()) {

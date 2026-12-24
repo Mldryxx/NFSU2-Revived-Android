@@ -901,7 +901,6 @@ int asi_loader_boot(const AsiHostBridge *bridge) {
     if (!bridge || !bridge->game_dir || !bridge->p_mem_base || !*bridge->p_mem_base) return 0;
     s_bridge = *bridge;
 
-    asi_log_init(s_bridge.game_dir);
     asi_log_info("Booting ASI Modloader (recomp_table=%p count=%u, mem_base=%p)",
                  s_bridge.recomp_table, s_bridge.recomp_table_count, (void *)*s_bridge.p_mem_base);
 
