@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <errno.h>
 #include <time.h>
 #include <unistd.h>
 #include <signal.h>
@@ -167,19 +168,49 @@ void asi_log_init(const char *game_dir) {
     memset(s_api_ring, 0, sizeof(s_api_ring));
     s_api_ring_pos = 0;
 
+    int game_log_errno = 0;
     if (game_dir && game_dir[0]) {
         snprintf(s_log_path, sizeof(s_log_path), "%s/dinput8_log.txt", game_dir);
         s_log_fp = fopen(s_log_path, "w");
-        if (s_log_fp) {
-            s_log_fd = fileno(s_log_fp);
-            setvbuf(s_log_fp, NULL, _IOLBF, 0);
-            fprintf(s_log_fp, "==============================================================\n");
-            fprintf(s_log_fp, "NFSU2 Revived Android - dinput8 ASI Modloader Log (v1.1.beta1)\n");
-            fprintf(s_log_fp, "Engine: Unicorn x86-32 -> ARM64 Selective JIT + Win32/UCRT HLE\n");
-            fprintf(s_log_fp, "Game Dir: %s\n", game_dir);
-            fprintf(s_log_fp, "==============================================================\n");
-            fflush(s_log_fp);
+        if (!s_log_fp) {
+            game_log_errno = errno;
+            __android_log_print(ANDROID_LOG_WARN, ASI_LOG_TAG,
+                                "Cannot open ASI log in game folder %s: %s",
+                                s_log_path, strerror(game_log_errno));
         }
+    }
+
+    if (!s_log_fp) {
+        const char *fallback_dir = getenv("NFSU2_LOG_DIR");
+        if (fallback_dir && fallback_dir[0]) {
+            snprintf(s_log_path, sizeof(s_log_path), "%s/dinput8_log.txt", fallback_dir);
+            s_log_fp = fopen(s_log_path, "w");
+            if (s_log_fp) {
+                __android_log_print(ANDROID_LOG_INFO, ASI_LOG_TAG,
+                                    "Game-folder log unavailable; writing ASI log to %s",
+                                    s_log_path);
+            } else {
+                __android_log_print(ANDROID_LOG_ERROR, ASI_LOG_TAG,
+                                    "Cannot open fallback ASI log %s: %s (game-folder error: %s)",
+                                    s_log_path, strerror(errno),
+                                    game_log_errno ? strerror(game_log_errno) : "game folder not provided");
+            }
+        } else {
+            __android_log_print(ANDROID_LOG_ERROR, ASI_LOG_TAG,
+                                "Cannot open ASI log in game folder and NFSU2_LOG_DIR is not set");
+        }
+    }
+
+    if (s_log_fp) {
+        s_log_fd = fileno(s_log_fp);
+        setvbuf(s_log_fp, NULL, _IOLBF, 0);
+        fprintf(s_log_fp, "==============================================================\n");
+        fprintf(s_log_fp, "NFSU2 Revived Android - dinput8 ASI Modloader Log (v1.1.beta1)\n");
+        fprintf(s_log_fp, "Engine: Unicorn x86-32 -> ARM64 Selective JIT + Win32/UCRT HLE\n");
+        fprintf(s_log_fp, "Game Dir: %s\n", game_dir ? game_dir : "(unknown)");
+        fprintf(s_log_fp, "Log File: %s\n", s_log_path);
+        fprintf(s_log_fp, "==============================================================\n");
+        fflush(s_log_fp);
     }
 
     if (!s_sig_installed) {

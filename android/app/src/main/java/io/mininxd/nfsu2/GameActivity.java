@@ -445,6 +445,16 @@ public final class GameActivity extends NativeActivity {
         try {
             android.system.Os.setenv("NFSU2_DATA_DIR", earlyGameRoot, true);
         } catch (Throwable ignored) {}
+        try {
+            File asiLogDir = getExternalFilesDir("logs");
+            if (asiLogDir != null && (asiLogDir.isDirectory() || asiLogDir.mkdirs())) {
+                android.system.Os.setenv("NFSU2_LOG_DIR", asiLogDir.getAbsolutePath(), true);
+            } else {
+                android.util.Log.w("NFSU2-ASI", "Cannot create app-specific ASI log folder");
+            }
+        } catch (Exception error) {
+            android.util.Log.w("NFSU2-ASI", "Cannot configure app-specific ASI log folder", error);
+        }
         io.mininxd.nfsu2.net.RoamNativeBridge.setGameDataDir(earlyGameRoot);
         try {
             String backend = preLaunch != null ? preLaunch.getStringExtra("graphicsBackend") : null;

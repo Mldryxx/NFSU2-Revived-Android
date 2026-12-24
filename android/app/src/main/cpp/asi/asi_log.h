@@ -12,7 +12,7 @@ typedef struct {
     uint32_t eax, ebx, ecx, edx, esi, edi, ebp, esp, eip, eflags;
 } AsiX86Regs;
 
-/* Open/truncate <game_dir>/dinput8_log.txt and install crash signal hooks */
+/* Open/truncate <game_dir>/dinput8_log.txt, falling back to NFSU2_LOG_DIR, and install crash hooks */
 void asi_log_init(const char *game_dir);
 void asi_log_close(void);
 
