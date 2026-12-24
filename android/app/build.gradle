@@ -35,3 +35,9 @@ android {
     // adrenotools opens its namespace hook libraries by path from nativeLibraryDir.
     packaging { jniLibs { useLegacyPackaging true } }
 }
+
+dependencies {
+    implementation('me.zhanghai.android.libarchive:library:1.1.6') {
+        exclude group: 'androidx.annotation'
+    }
+}

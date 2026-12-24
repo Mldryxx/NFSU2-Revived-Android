@@ -31,11 +31,8 @@ import java.util.Set;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
-import java.util.Enumeration;
 import java.util.List;
 import java.util.Locale;
-import java.util.zip.ZipEntry;
-import java.util.zip.ZipFile;
 
 /**
  * Separate launcher entry for managing NFSU2 car/mod packages.
@@ -106,14 +103,14 @@ public final class ModsActivity extends Activity {
         TextView title = text("NFSU2 Mods Loader", 24, Color.WHITE, true);
         root.addView(title);
 
-        TextView subtitle = text("Import ASI plugins or inspect car add-on ZIPs", 13, MUTED, false);
+        TextView subtitle = text("Import ASI plugins or inspect car add-on archives", 13, MUTED, false);
         LinearLayout.LayoutParams sub = new LinearLayout.LayoutParams(-1, -2);
         sub.topMargin = dp(4);
         root.addView(subtitle, sub);
 
         LinearLayout actions = new LinearLayout(this);
         actions.setOrientation(LinearLayout.HORIZONTAL);
-        Button add = button("Import .ASI / ZIP");
+        Button add = button("Import .ASI / archive");
         add.setOnClickListener(v -> chooseArchive());
         actions.addView(add, new LinearLayout.LayoutParams(0, dp(48), 1f));
         Button backup = button("Backup / Restore");
@@ -143,7 +140,7 @@ public final class ModsActivity extends Activity {
         scrollLp.topMargin = dp(12);
         root.addView(scroll, scrollLp);
 
-        TextView foot = text("Imported .ASI files go to scripts/ and are tried on the next launch when the ASI Loader is enabled. ZIP car packages are stored and inspected only; they are not installed.", 11, MUTED, false);
+        TextView foot = text("Imported .ASI files go to scripts/ and are tried on the next launch when the ASI Loader is enabled. ZIP, RAR, and 7z car packages are stored and inspected only; they are not installed.", 11, MUTED, false);
         LinearLayout.LayoutParams footLp = new LinearLayout.LayoutParams(-1, -2);
         footLp.topMargin = dp(10);
         root.addView(foot, footLp);
@@ -167,6 +164,7 @@ public final class ModsActivity extends Activity {
         i.setType("*/*");
         i.putExtra(Intent.EXTRA_MIME_TYPES, new String[] {
                 "application/zip", "application/x-zip-compressed", "application/octet-stream",
+                "application/x-rar-compressed", "application/vnd.rar", "application/x-7z-compressed",
                 "application/x-msdownload", "application/vnd.microsoft.portable-executable"
         });
         i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
@@ -193,8 +191,8 @@ public final class ModsActivity extends Activity {
             }
             return;
         }
-        if (name == null || !name.toLowerCase(Locale.ROOT).endsWith(".zip")) {
-            message("Unsupported file", "Select a .ASI plugin or a .zip car package.");
+        if (!isSupportedArchiveName(name)) {
+            message("Unsupported file", "Select an .ASI plugin or a .zip, .rar, or .7z car package.");
             return;
         }
         resolveInbox();
@@ -240,16 +238,25 @@ public final class ModsActivity extends Activity {
         File f = new File(inbox, safe);
         int n = 2;
         while (f.exists()) {
-            int dot = safe.toLowerCase(Locale.ROOT).endsWith(".zip") ? safe.length() - 4 : safe.length();
+            int dot = safe.lastIndexOf('.');
+            if (dot < 0) dot = safe.length();
             f = new File(inbox, safe.substring(0, dot) + " (" + n++ + ")" + safe.substring(dot));
         }
         return f;
     }
 
     private String inspect(File archive) throws Exception {
+        File stage = new File(getCacheDir(), "mod-inspect-" + java.util.UUID.randomUUID());
+        try {
+            return inspectExtracted(ModArchiveReader.extract(archive, stage));
+        } finally {
+            ModArchiveReader.deleteTree(stage);
+        }
+    }
+
+    private String inspectExtracted(ModArchiveReader.ExtractedArchive extracted) throws Exception {
         boolean installer = false, carGeometry = false, carFolder = false, unlimiter = false;
-        int entries = 0;
-        long expandedBytes = 0;
+        int entries = extracted.entryCount;
         Set<String> scriptPaths = new HashSet<>();
         Set<String> launcherPaths = new HashSet<>();
         Set<String> commands = new java.util.TreeSet<>();
@@ -258,48 +265,33 @@ public final class ModsActivity extends Activity {
         Set<String> fileTargets = new java.util.TreeSet<>();
         StringBuilder scriptWarnings = new StringBuilder();
 
-        try (ZipFile zip = new ZipFile(archive)) {
-            Enumeration<? extends ZipEntry> all = zip.entries();
-            while (all.hasMoreElements()) {
-                ZipEntry e = all.nextElement();
-                if (++entries > 100000) throw new IllegalStateException("Archive contains too many entries");
-                if (e.getSize() > 0) {
-                    expandedBytes += e.getSize();
-                    if (expandedBytes > 1024L * 1024L * 1024L)
-                        throw new IllegalStateException("Expanded archive exceeds 1 GB safety limit");
-                }
-                String p = normalizeArchivePath(e.getName());
-                String lower = p.toLowerCase(Locale.ROOT);
-                if (lower.endsWith("/installer.end") || lower.equals("installer.end")
-                        || lower.endsWith("/install.end") || lower.equals("install.end")) {
-                    installer = true;
-                    scriptPaths.add(p);
-                }
-                if (lower.endsWith(".endlauncher")) {
-                    installer = true;
-                    launcherPaths.add(p);
-                }
-                if (lower.endsWith(".end") || lower.endsWith(".endscript"))
-                    scriptPaths.add(p);
-                if (lower.endsWith("/geometry.bin") || lower.equals("geometry.bin")) carGeometry = true;
-                if (lower.contains("nfsu2unlimiter") || lower.endsWith("/unlimiter.asi")) unlimiter = true;
-                if (lower.startsWith("cars/") || lower.contains("/cars/")) carFolder = true;
+        for (ModArchiveReader.EntryFile e : extracted.files.values()) {
+            String p = normalizeArchivePath(e.path);
+            String lower = p.toLowerCase(Locale.ROOT);
+            if (lower.endsWith("/installer.end") || lower.equals("installer.end")
+                    || lower.endsWith("/install.end") || lower.equals("install.end")) {
+                installer = true;
+                scriptPaths.add(p);
             }
+            if (lower.endsWith(".endlauncher")) {
+                installer = true;
+                launcherPaths.add(p);
+            }
+            if (lower.endsWith(".end") || lower.endsWith(".endscript"))
+                scriptPaths.add(p);
+            if (lower.endsWith("/geometry.bin") || lower.equals("geometry.bin")) carGeometry = true;
+            if (lower.contains("nfsu2unlimiter") || lower.endsWith("/unlimiter.asi")) unlimiter = true;
+            if (lower.startsWith("cars/") || lower.contains("/cars/")) carFolder = true;
+        }
 
-            String rootScript = scriptPaths.stream()
-                .filter(p -> p.toLowerCase(Locale.ROOT).endsWith("/installer.end")
-                        || p.equalsIgnoreCase("installer.end")
-                        || p.toLowerCase(Locale.ROOT).endsWith("/install.end")
-                        || p.equalsIgnoreCase("install.end"))
-                .findFirst().orElse(scriptPaths.isEmpty() ? "" : scriptPaths.iterator().next());
         // .endlauncher is JSON metadata, not an Endscript command file.
         // Resolve its declared Endscript entry relative to the launcher file.
         for (String launcher : launcherPaths) {
-            ZipEntry launchEntry = zip.getEntry(launcher);
+            ModArchiveReader.EntryFile launchEntry = findEntry(extracted, launcher);
             if (launchEntry == null) continue;
-            if (launchEntry.getSize() > 2L * 1024L * 1024L)
+            if (launchEntry.file.length() > 2L * 1024L * 1024L)
                 throw new IllegalStateException("Launcher metadata is larger than 2 MB: " + launcher);
-            try (InputStream launchIn = zip.getInputStream(launchEntry)) {
+            try (InputStream launchIn = new FileInputStream(launchEntry.file)) {
                 ByteArrayOutputStream launchBytes = new ByteArrayOutputStream();
                 byte[] launchBuffer = new byte[8192];
                 int launchRead;
@@ -313,22 +305,12 @@ public final class ModsActivity extends Activity {
                 if (!declared.isEmpty()) {
                     String base = launcher.contains("/") ? launcher.substring(0, launcher.lastIndexOf('/')) : "";
                     String resolved = resolveArchiveInclude(base, declared);
-                    ZipEntry target = resolved == null ? null : zip.getEntry(resolved);
-                    if (target == null && resolved != null) {
-                        Enumeration<? extends ZipEntry> candidates = zip.entries();
-                        while (candidates.hasMoreElements()) {
-                            ZipEntry candidate = candidates.nextElement();
-                            if (normalizeArchivePath(candidate.getName()).equalsIgnoreCase(resolved)) {
-                                target = candidate;
-                                break;
-                            }
-                        }
-                    }
+                    ModArchiveReader.EntryFile target = resolved == null ? null : findEntry(extracted, resolved);
                     if (target == null) {
                         scriptWarnings.append("\n- ").append(launcher)
                                 .append(" declares a missing or unsafe Endscript: ").append(declared);
-                    } else if (!target.isDirectory()) {
-                        String targetPath = normalizeArchivePath(target.getName());
+                    } else {
+                        String targetPath = normalizeArchivePath(target.path);
                         if (!scriptPaths.contains(targetPath)) scriptPaths.add(targetPath);
                     }
                 }
@@ -340,19 +322,12 @@ public final class ModsActivity extends Activity {
             String script = pendingScripts.get(scriptIndex);
             String scriptBase = script.contains("/") ? script.substring(0, script.lastIndexOf('/')) : "";
             if (!scannedScripts.add(script.toLowerCase(Locale.ROOT))) continue;
-            ZipEntry entry = zip.getEntry(script);
-            if (entry == null) {
-                Enumeration<? extends ZipEntry> retry = zip.entries();
-                while (retry.hasMoreElements()) {
-                    ZipEntry candidate = retry.nextElement();
-                    if (normalizeArchivePath(candidate.getName()).equalsIgnoreCase(script)) { entry = candidate; break; }
-                }
-            }
-            if (entry == null || entry.isDirectory()) continue;
-            if (entry.getSize() > 2L * 1024L * 1024L)
+            ModArchiveReader.EntryFile entry = findEntry(extracted, script);
+            if (entry == null) continue;
+            if (entry.file.length() > 2L * 1024L * 1024L)
                 throw new IllegalStateException("Installer script is larger than 2 MB: " + script);
             try (BufferedReader reader = new BufferedReader(new InputStreamReader(
-                    zip.getInputStream(entry), StandardCharsets.UTF_8))) {
+                    new FileInputStream(entry.file), StandardCharsets.UTF_8))) {
                 String line;
                 int lineNo = 0;
                 while ((line = reader.readLine()) != null) {
@@ -370,24 +345,12 @@ public final class ModsActivity extends Activity {
                     if (command.equals("append")) {
                         String include = parts.size() > 1 ? parts.get(1).trim() : "";
                         String resolved = resolveArchiveInclude(scriptBase, include);
-                        ZipEntry included = null;
-                        if (resolved != null) {
-                            included = zip.getEntry(resolved);
-                            if (included == null) {
-                                Enumeration<? extends ZipEntry> retry = zip.entries();
-                                while (retry.hasMoreElements()) {
-                                    ZipEntry candidate = retry.nextElement();
-                                    if (normalizeArchivePath(candidate.getName()).equalsIgnoreCase(resolved)) {
-                                        included = candidate; break;
-                                    }
-                                }
-                            }
-                        }
-                        if (included == null || included.isDirectory()) {
+                        ModArchiveReader.EntryFile included = resolved == null ? null : findEntry(extracted, resolved);
+                        if (included == null) {
                             scriptWarnings.append("\n- ").append(script).append(":").append(lineNo)
                                     .append(" append target is missing or unsafe: ").append(include);
                         } else {
-                            String includedPath = normalizeArchivePath(included.getName());
+                            String includedPath = normalizeArchivePath(included.path);
                             if (!scannedScripts.contains(includedPath.toLowerCase(Locale.ROOT)))
                                 pendingScripts.add(includedPath);
                         }
@@ -402,14 +365,13 @@ public final class ModsActivity extends Activity {
                 }
             }
         }
-        } // end ZipFile inspection scope
 
         StringBuilder out = new StringBuilder();
         if (installer) out.append("Add-On installer script detected.");
         else if (carGeometry || carFolder) out.append("Car data package detected; no primary Installer.end found.");
-        else out.append("ZIP archive imported; car package type is not confirmed.");
+        else out.append("Archive imported; car package type is not confirmed.");
         if (unlimiter) out.append("\nUnlimiter files detected.");
-        out.append("\nZIP entries: ").append(entries);
+        out.append("\nArchive entries: ").append(entries);
         out.append("\nInstaller scripts: ").append(scriptPaths.size());
         if (!commands.isEmpty()) {
             out.append("\n\nEndscript command inventory (analysis only):");
@@ -435,6 +397,17 @@ public final class ModsActivity extends Activity {
         out.append("\n\nSafety: scripts are inspected as text only. Nothing is executed and no game file is changed.");
         out.append("\nNext requirement: a compatible Endscript runtime plus Unlimiter validation before installation.");
         return out.toString();
+    }
+
+    private static ModArchiveReader.EntryFile findEntry(
+            ModArchiveReader.ExtractedArchive archive, String path) {
+        return archive.files.get(path.toLowerCase(Locale.ROOT));
+    }
+
+    private static boolean isSupportedArchiveName(String name) {
+        if (name == null) return false;
+        String lower = name.toLowerCase(Locale.ROOT);
+        return lower.endsWith(".zip") || lower.endsWith(".rar") || lower.endsWith(".7z");
     }
 
     // Command names from the public Endscript command enum. This is a preflight check,
@@ -532,7 +505,7 @@ public final class ModsActivity extends Activity {
             return;
         }
         status.setText("Package library: " + inbox.getAbsolutePath());
-        File[] files = inbox.listFiles((dir, name) -> name.toLowerCase(Locale.ROOT).endsWith(".zip"));
+        File[] files = inbox.listFiles((dir, name) -> isSupportedArchiveName(name));
         if (files == null || files.length == 0) {
             TextView empty = text("No car packages imported yet.", 14, MUTED, false);
             empty.setGravity(Gravity.CENTER);
